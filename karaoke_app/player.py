@@ -17,7 +17,7 @@ from .audio_io import load_audio, to_stereo  # noqa: E402
 
 try:
     import sounddevice as sd  # noqa: E402
-except (OSError, ImportError):  # sin PortAudio (p. ej. en servidores de prueba)
+except Exception:  # sin PortAudio o sin ningún dispositivo de audio: la app abre igual
     sd = None
 
 
