@@ -13,7 +13,7 @@ El plan completo está en [PLAN.md](PLAN.md).
 - Elegir la **salida de audio**, incluidos los dispositivos **ASIO**.
 
 ## Instalación (una sola vez)
-1. Instala **Python 3.12 (64 bits)** desde https://www.python.org/downloads/ y marca “Add python.exe to PATH”.
+1. Instala **Python 3.12 (64 bits)** desde https://www.python.org/downloads/release/python-31210/ ("Windows installer (64-bit)"). Puede convivir con otras versiones como la 3.15: los scripts usan siempre la 3.12 (`py -3.12`), porque PyTorch y Demucs aún no funcionan con versiones más nuevas.
 2. Ten el driver de NVIDIA actualizado.
 3. Doble clic en **`instalar.bat`**. Descarga PyTorch con CUDA (unos 3 GB) y el resto. Al final dice si detecta tu RTX 4060.
 

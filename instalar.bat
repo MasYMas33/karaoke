@@ -4,37 +4,47 @@ setlocal
 cd /d "%~dp0"
 echo === Instalando Karaoke IA ===
 
-where py >nul 2>nul
+rem La app necesita Python 3.12: PyTorch y Demucs aun no funcionan con versiones mas nuevas.
+py -3.12 -c "import sys" >nul 2>nul
 if errorlevel 1 (
-  echo No encuentro Python. Instala Python 3.12 de 64 bits desde https://www.python.org/downloads/
-  echo y marca la casilla "Add python.exe to PATH". Luego vuelve a ejecutar este archivo.
+  echo.
+  echo No encuentro Python 3.12 en este ordenador.
+  echo Puedes tener otras versiones instaladas, como la 3.15, pero esta app necesita la 3.12.
+  echo Descargala aqui: https://www.python.org/downloads/release/python-31210/
+  echo Elige "Windows installer (64-bit)". No hace falta desinstalar la otra version.
+  echo Cuando termine, vuelve a ejecutar este archivo.
   pause
   exit /b 1
 )
 
-if not exist .venv (
-  echo Creando entorno de Python...
-  py -3.12 -m venv .venv 2>nul || py -3.11 -m venv .venv
+rem Si ya habia un entorno creado con otra version de Python, se rehace
+if exist .venv\Scripts\python.exe (
+  .venv\Scripts\python.exe -c "import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else 1)" >nul 2>nul
   if errorlevel 1 (
-    echo Necesito Python 3.11 o 3.12. Instalalo desde https://www.python.org/downloads/
-    pause
-    exit /b 1
+    echo El entorno existente usa otra version de Python. Lo vuelvo a crear con la 3.12...
+    rmdir /s /q .venv
   )
 )
 
-call .venv\Scripts\activate.bat
-python -m pip install --upgrade pip
+if not exist .venv\Scripts\python.exe (
+  echo Creando entorno con Python 3.12...
+  py -3.12 -m venv .venv
+  if errorlevel 1 goto :error
+)
+
+set "PY=.venv\Scripts\python.exe"
+%PY% -m pip install --upgrade pip
 
 echo Instalando PyTorch con soporte para tu GPU NVIDIA (unos 3 GB, tarda un rato)...
-python -m pip install torch --index-url https://download.pytorch.org/whl/cu128
+%PY% -m pip install torch --index-url https://download.pytorch.org/whl/cu128
 if errorlevel 1 goto :error
 
 echo Instalando el resto de dependencias...
-python -m pip install -r requirements.txt
+%PY% -m pip install -r requirements.txt
 if errorlevel 1 goto :error
 
 echo.
-python -c "import torch; print(\"GPU detectada:\", torch.cuda.get_device_name(0) if torch.cuda.is_available() else \"NINGUNA (se usara la CPU)\")"
+%PY% -c "import torch; print(\"GPU detectada:\", torch.cuda.get_device_name(0) if torch.cuda.is_available() else \"NINGUNA (se usara la CPU)\")"
 echo.
 echo Instalacion terminada. Abre la app con ejecutar.bat
 pause
