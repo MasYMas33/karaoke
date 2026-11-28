@@ -113,7 +113,7 @@ def test_separation_pipeline_with_test_model(tmp_path):
                      t_layers=1, segment=2).eval()
     src = make_song(tmp_path / "s.mp3", seconds=5.0, sr=48000)  # fuerza remuestreo a 44.1 kHz
     steps = []
-    out = separate(src, tmp_path / "stems", device_pref="cpu", _model_override=model,
+    out = separate(src, tmp_path / "stems", mode="demucs", device_pref="cpu", _model_override=model,
                    progress=lambda f, m: steps.append(f))
     assert set(out) == {"vocals", "drums", "bass", "other"}
     for p in out.values():
@@ -126,7 +126,31 @@ def test_separation_pipeline_with_test_model(tmp_path):
     ev = threading.Event()
     ev.set()
     with pytest.raises(Cancelled):
-        separate(src, tmp_path / "stems2", device_pref="cpu", _model_override=model, cancel_event=ev)
+        separate(src, tmp_path / "stems2", mode="demucs", device_pref="cpu", _model_override=model,
+                 cancel_event=ev)
+
+    # Modo karaoke: RoFormer (simulado) saca la voz principal y Demucs reparte el resto en coros,
+    # batería, bajo y otros. La voz de RoFormer llega a 48 kHz y se convierte a 44,1 kHz.
+    calls = []
+
+    def fake_roformer(path, model_file, on_step, check_cancel):
+        calls.append(model_file)
+        for f in (0.5, 1.0):
+            on_step(f)
+        n = 48000 * 5
+        lead = np.full((n, 2), 0.2, np.float32)
+        rest = np.random.default_rng(0).uniform(-0.1, 0.1, (n, 2)).astype(np.float32)
+        return lead, rest, 48000
+
+    steps = []
+    out = separate(src, tmp_path / "stems3", mode="karaoke", device_pref="cpu", _model_override=model,
+                   _roformer_override=fake_roformer, progress=lambda f, m: steps.append(f))
+    assert calls == ["mel_band_roformer_karaoke_becruily.ckpt"]
+    assert set(out) == {"vocals", "backing", "drums", "bass", "other"}
+    lead, sr = sf.read(str(out["vocals"]))
+    assert sr == 44100 and abs(len(lead) / sr - 5.0) < 0.05
+    assert abs(float(np.median(lead)) - 0.2) < 0.01
+    assert steps == sorted(steps) and steps[-1] == 1.0
 
 
 def test_ui_smoke(libdir, monkeypatch):

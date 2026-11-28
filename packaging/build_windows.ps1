@@ -1,6 +1,7 @@
 # Construye la carpeta portable de Karaoke IA con Python incluido.
 # Uso (en Windows, PowerShell):  .\packaging\build_windows.ps1
 # Resultado: build\KaraokeIA\  (luego Inno Setup crea el instalador con packaging\installer.iss)
+param([switch]$Verificar)
 $ErrorActionPreference = "Stop"
 $PyVersion = "3.12.10"
 $Root = Split-Path -Parent $PSScriptRoot
@@ -30,8 +31,8 @@ Invoke-WebRequest "https://bootstrap.pypa.io/get-pip.py" -OutFile (Join-Path $Bu
 if ($LASTEXITCODE -ne 0) { throw "get-pip falló" }
 & $py -m pip install --no-warn-script-location -r (Join-Path $PSScriptRoot "requirements-bundle.txt")
 if ($LASTEXITCODE -ne 0) { throw "pip install falló" }
-& $py -m pip install --no-warn-script-location --no-deps "demucs>=4.1.0" julius
-if ($LASTEXITCODE -ne 0) { throw "pip install demucs falló" }
+& $py -m pip install --no-warn-script-location --no-deps -r (Join-Path $PSScriptRoot "requirements-nodeps.txt")
+if ($LASTEXITCODE -ne 0) { throw "pip install (sin dependencias) falló" }
 
 # 4. Librerías de Visual C++ que necesita PyTorch (despliegue local permitido por Microsoft)
 foreach ($dll in "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "vcruntime140.dll",
@@ -53,4 +54,19 @@ Push-Location $Dist
 $code = $LASTEXITCODE
 Pop-Location
 if ($code -ne 0) { throw "La app no importa correctamente" }
+
+# 7. Con -Verificar: instala PyTorch para CPU en una carpeta aparte (no va en el instalador) y
+#    comprueba que Demucs y RoFormer cargan con todas sus dependencias.
+if ($Verificar) {
+    $tmpTorch = Join-Path $Build "torch-cpu"
+    & $py -m pip install --no-warn-script-location --target $tmpTorch torch --index-url https://download.pytorch.org/whl/cpu
+    if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar torch de prueba" }
+    $env:PYTHONPATH = $tmpTorch
+    Push-Location $Dist
+    & $py -c "import demucs.pretrained, demucs.apply, julius; from audio_separator.separator import Separator; import audio_separator.separator.architectures.mdxc_separator, audio_separator.separator.uvr_lib_v5.roformer.mel_band_roformer, audio_separator.separator.uvr_lib_v5.roformer.bs_roformer; print('Motor de IA OK')"
+    $code = $LASTEXITCODE
+    Pop-Location
+    Remove-Item Env:PYTHONPATH
+    if ($code -ne 0) { throw "Faltan dependencias del motor de IA" }
+}
 Write-Host "Carpeta lista en $Dist"

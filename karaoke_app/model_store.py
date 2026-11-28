@@ -30,7 +30,7 @@ class DownloadCancelled(Exception):
 
 
 def models_dir() -> Path:
-    return Path(os.environ.get("KARAOKE_MODELS", config.APP_ROOT / "modelos"))
+    return Path(os.environ.get("KARAOKE_MODELS", config.MODELS_DIR / "huggingface"))
 
 
 def local_path(repo_id: str) -> Path:

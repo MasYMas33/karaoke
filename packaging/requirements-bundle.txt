@@ -3,8 +3,9 @@ PySide6-Essentials>=6.7
 sounddevice>=0.4.6
 soundfile>=0.12.1
 mutagen>=1.47
-numpy>=1.26
-# dependencias de Demucs (Demucs y julius se instalan con --no-deps para no arrastrar PyTorch)
+numpy>=2
+# dependencias de Demucs y de audio-separator (RoFormer). Los paquetes que piden PyTorch
+# (demucs, julius, audio-separator, rotary-embedding-torch) se instalan con --no-deps.
 einops
 lameenc
 pyyaml
@@ -12,5 +13,13 @@ safetensors
 sphn
 tqdm
 huggingface-hub
+beartype>=0.18.5,<0.19
+ml_collections
+scipy>=1.13,<2
+librosa>=0.10
+audioread
+pydub
+requests
+onnxruntime
 # Letra: Whisper y wav2vec2 (los modelos se descargan desde la app la primera vez)
 transformers>=4.56

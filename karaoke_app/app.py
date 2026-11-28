@@ -47,6 +47,7 @@ def dark_palette() -> QPalette:
 
 
 def main() -> int:
+    config.activate_engine_path()
     app = QApplication(sys.argv)
     app.setApplicationName("Karaoke IA")
     app.setStyle("Fusion")
@@ -65,6 +66,8 @@ def main() -> int:
     window.show()
     if not engine_installed():
         QTimer.singleShot(400, window.offer_engine_install)
+    elif config.INSTALLED:
+        QTimer.singleShot(2000, window.check_updates)
     code = app.exec()
     library.close()
     return code

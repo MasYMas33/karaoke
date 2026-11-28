@@ -43,7 +43,7 @@ jobs:
           "value=$v" >> $env:GITHUB_OUTPUT
       - name: Construir la carpeta con Python incluido
         shell: pwsh
-        run: ./packaging/build_windows.ps1
+        run: ./packaging/build_windows.ps1 -Verificar
       - name: Inno Setup
         shell: pwsh
         run: |

@@ -144,16 +144,19 @@ class JobQueue(QObject):
         song_id = song.id
         self.library.set_status(song_id, lib.SEPARATING)
         self.status_changed.emit(song_id)
+        mode = self.settings.separation_mode
         model = self.settings.demucs_model
+        label = model if mode == "demucs" else f"RoFormer {mode} + {model}"
         separate(
             song.original_path,
             song.stems_dir,
+            mode=mode,
             model_name=model,
             device_pref=self.settings.device,
             progress=lambda f, m: self.progress.emit(song_id, SEPARATE, f, m),
             cancel_event=self._cancel,
         )
-        self.library.update(song_id, status=lib.SEPARATED, model=model, error="")
+        self.library.update(song_id, status=lib.SEPARATED, model=label, error="")
         if self.settings.auto_lyrics and song.lyrics_status in (lib.LYR_NONE, lib.LYR_TEXT):
             self.enqueue_lyrics(song_id)
 
