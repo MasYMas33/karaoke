@@ -61,12 +61,11 @@ if ($Verificar) {
     $tmpTorch = Join-Path $Build "torch-cpu"
     & $py -m pip install --no-warn-script-location --target $tmpTorch torch --index-url https://download.pytorch.org/whl/cpu
     if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar torch de prueba" }
-    $env:PYTHONPATH = $tmpTorch
+    # El Python embebido ignora PYTHONPATH (por el archivo ._pth): se añade la ruta desde el código
     Push-Location $Dist
-    & $py -c "import demucs.pretrained, demucs.apply, julius; from audio_separator.separator import Separator; import audio_separator.separator.architectures.mdxc_separator, audio_separator.separator.uvr_lib_v5.roformer.mel_band_roformer, audio_separator.separator.uvr_lib_v5.roformer.bs_roformer; print('Motor de IA OK')"
+    & $py -c "import sys; sys.path.insert(0, r'$tmpTorch'); import demucs.pretrained, demucs.apply, julius; from audio_separator.separator import Separator; import audio_separator.separator.architectures.mdxc_separator, audio_separator.separator.uvr_lib_v5.roformer.mel_band_roformer, audio_separator.separator.uvr_lib_v5.roformer.bs_roformer; print('Motor de IA OK')"
     $code = $LASTEXITCODE
     Pop-Location
-    Remove-Item Env:PYTHONPATH
     if ($code -ne 0) { throw "Faltan dependencias del motor de IA" }
 }
 Write-Host "Carpeta lista en $Dist"
