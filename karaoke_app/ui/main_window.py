@@ -33,6 +33,8 @@ from .. import config
 from .. import library as lib
 from ..engine_setup import EngineInstallDialog, engine_installed
 from ..jobs import JobQueue
+from ..updater import UpdateChecker, UpdateDialog
+from .. import __version__
 from ..player import MultitrackPlayer, output_devices
 from ..separation import device_description
 
@@ -95,11 +97,21 @@ class SettingsDialog(QDialog):
         self.settings = settings
         form = QFormLayout(self)
 
+        self.mode = QComboBox()
+        for key, label in config.SEPARATION_MODES.items():
+            self.mode.addItem(label, key)
+        self.mode.setCurrentIndex(max(0, self.mode.findData(settings.separation_mode)))
+        form.addRow("Separación de la voz", self.mode)
+
         self.model = QComboBox()
         for key, label in config.DEMUCS_MODELS.items():
             self.model.addItem(label, key)
         self.model.setCurrentIndex(max(0, self.model.findData(settings.demucs_model)))
-        form.addRow("Modelo de Demucs", self.model)
+        form.addRow("Batería, bajo y otros", self.model)
+        note = QLabel("Los cambios se aplican a las canciones que separes a partir de ahora. "
+                      "Para rehacer una ya separada, selecciónala y pulsa “Separar pistas”.")
+        note.setWordWrap(True)
+        form.addRow("", note)
 
         self.device = QComboBox()
         for key, label in (("auto", "Automático (GPU si hay)"), ("cuda", "GPU NVIDIA"), ("cpu", "CPU")):
@@ -121,6 +133,7 @@ class SettingsDialog(QDialog):
         form.addRow(buttons)
 
     def apply(self) -> None:
+        self.settings.separation_mode = self.mode.currentData()
         self.settings.demucs_model = self.model.currentData()
         self.settings.device = self.device.currentData()
         self.settings.save()
@@ -139,7 +152,12 @@ class MainWindow(QMainWindow):
         self.current_song: lib.Song | None = None
         self.progress_by_song: dict[int, tuple[float, str]] = {}
 
-        self.setWindowTitle("Karaoke IA")
+        self.setWindowTitle(f"Karaoke IA {__version__}")
+        self.updates = UpdateChecker()
+        self._manual_check = False
+        self.updates.found.connect(self._update_found)
+        self.updates.up_to_date.connect(self._update_none)
+        self.updates.error.connect(self._update_error)
         self.resize(1200, 720)
         self.setAcceptDrops(True)
 
@@ -187,6 +205,10 @@ class MainWindow(QMainWindow):
         self.act_settings = QAction("Ajustes…", self)
         self.act_settings.triggered.connect(self.open_settings)
         tb.addAction(self.act_settings)
+
+        self.act_update = QAction("Buscar actualizaciones", self)
+        self.act_update.triggered.connect(lambda: self.check_updates(manual=True))
+        tb.addAction(self.act_update)
 
         spacer = QWidget()
         spacer.setSizePolicy(spacer.sizePolicy().horizontalPolicy().Expanding,
@@ -393,6 +415,25 @@ class MainWindow(QMainWindow):
             dlg.apply()
             self._update_engine_status()
 
+    # ---- actualizaciones --------------------------------------------------
+    def check_updates(self, manual: bool = False) -> None:
+        self._manual_check = manual
+        if manual:
+            self.statusBar().showMessage("Buscando actualizaciones…")
+        self.updates.check()
+
+    def _update_found(self, release) -> None:
+        UpdateDialog(release, self).exec()
+        self._update_engine_status()
+
+    def _update_none(self) -> None:
+        if self._manual_check:
+            self.statusBar().showMessage(f"Ya tienes la última versión ({__version__}).", 8000)
+
+    def _update_error(self, message: str) -> None:
+        if self._manual_check:
+            self.statusBar().showMessage(f"No se pudo comprobar si hay actualizaciones: {message}", 10000)
+
     def offer_engine_install(self) -> None:
         dlg = EngineInstallDialog(self)
         dlg.exec()
@@ -462,10 +503,11 @@ class MainWindow(QMainWindow):
             return True
         try:
             if song.has_stems():
-                self.player.load({n: song.stem_path(n) for n in config.STEM_NAMES})
+                available = song.available_stems()
+                self.player.load({n: song.stem_path(n) for n in available})
                 for name, strip in self.strips.items():
-                    gain = self.settings.stem_volumes.get(name, 1.0)
-                    strip.set_gain(gain)
+                    strip.setVisible(name in available)
+                    strip.set_gain(self.settings.stem_volumes.get(name, 1.0))
             else:
                 self.player.load({"original": song.original_path})
         except Exception as exc:
@@ -502,7 +544,8 @@ class MainWindow(QMainWindow):
 
     def _save_volumes(self) -> None:
         if self.player.tracks and "original" not in self.player.tracks:
-            self.settings.stem_volumes = {n: s.slider.value() / 100 for n, s in self.strips.items()}
+            self.settings.stem_volumes.update(
+                {n: s.slider.value() / 100 for n, s in self.strips.items() if n in self.player.tracks})
             self.settings.save()
 
     def _tick(self) -> None:

@@ -68,17 +68,20 @@ class JobQueue(QObject):
             self._cancel.clear()
             self.library.set_status(song_id, lib.SEPARATING)
             self.status_changed.emit(song_id)
+            mode = self.settings.separation_mode
             model = self.settings.demucs_model
+            label = model if mode == "demucs" else f"RoFormer {mode} + {model}"
             try:
                 separate(
                     song.original_path,
                     song.stems_dir,
+                    mode=mode,
                     model_name=model,
                     device_pref=self.settings.device,
                     progress=lambda f, m, sid=song_id: self.progress.emit(sid, f, m),
                     cancel_event=self._cancel,
                 )
-                self.library.update(song_id, status=lib.SEPARATED, model=model, error="")
+                self.library.update(song_id, status=lib.SEPARATED, model=label, error="")
                 self.finished.emit(song_id)
             except Cancelled:
                 self.library.set_status(song_id, lib.IMPORTED)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -16,11 +17,37 @@ SONGS_DIR = LIBRARY_DIR / "canciones"
 DB_PATH = LIBRARY_DIR / "karaoke.db"
 SETTINGS_PATH = LIBRARY_DIR / "ajustes.json"
 
-SUPPORTED_EXTENSIONS = {".mp3", ".flac"}
-STEM_NAMES = ["vocals", "drums", "bass", "other"]
-STEM_LABELS = {"vocals": "Voz", "drums": "Batería", "bass": "Bajo", "other": "Otros"}
+# Datos que deben sobrevivir a las actualizaciones y vivir fuera de la carpeta de la app:
+# el motor de IA (PyTorch, ~3 GB) y los modelos descargados.
+DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local" / "share")) / "Karaoke IA"
+ENGINE_DIR = DATA_DIR / f"motor-py{sys.version_info.major}{sys.version_info.minor}"
+MODELS_DIR = DATA_DIR / "modelos"
 
-# Modelos de Demucs que ofrecemos
+
+def activate_engine_path() -> None:
+    """Hace visible el motor de IA descargado (solo en la app instalada)."""
+    if INSTALLED and ENGINE_DIR.is_dir() and str(ENGINE_DIR) not in sys.path:
+        sys.path.insert(0, str(ENGINE_DIR))
+
+
+SUPPORTED_EXTENSIONS = {".mp3", ".flac"}
+# "backing" (coros) solo existe con los modelos RoFormer Karaoke; las otras cuatro siempre.
+STEM_NAMES = ["vocals", "backing", "drums", "bass", "other"]
+REQUIRED_STEMS = ["vocals", "drums", "bass", "other"]
+STEM_LABELS = {"vocals": "Voz", "backing": "Coros", "drums": "Batería", "bass": "Bajo", "other": "Otros"}
+
+# Modos de separación. La voz se saca con RoFormer (mejor calidad) y el resto con Demucs.
+SEPARATION_MODES = {
+    "karaoke": "RoFormer Karaoke + Demucs: voz principal aparte, coros en su propia pista (recomendado)",
+    "voz": "RoFormer voz completa + Demucs: toda la voz junta, coros incluidos",
+    "demucs": "Solo Demucs: el más rápido, peor separación de la voz",
+}
+ROFORMER_MODELS = {
+    "karaoke": "mel_band_roformer_karaoke_becruily.ckpt",
+    "voz": "model_bs_roformer_ep_368_sdr_12.9628.ckpt",
+}
+
+# Modelos de Demucs que ofrecemos (para batería, bajo y otros)
 DEMUCS_MODELS = {
     "htdemucs": "Rápido (htdemucs)",
     "htdemucs_ft": "Máxima calidad, 4x más lento (htdemucs_ft)",
@@ -29,7 +56,8 @@ DEMUCS_MODELS = {
 
 @dataclass
 class Settings:
-    demucs_model: str = "htdemucs"
+    separation_mode: str = "karaoke"
+    demucs_model: str = "htdemucs_ft"
     device: str = "auto"  # auto | cuda | cpu
     output_device: str = ""  # nombre "API :: dispositivo"; vacío = predeterminado
     stem_volumes: dict = field(default_factory=lambda: {"vocals": 0.15})

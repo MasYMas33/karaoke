@@ -1,4 +1,4 @@
-# Karaoke IA (versión 0.1 – fase 1)
+# Karaoke IA (versión 0.2 – fase 1)
 
 Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
 El plan completo está en [PLAN.md](PLAN.md).
@@ -7,7 +7,10 @@ El plan completo está en [PLAN.md](PLAN.md).
 
 ## Qué hace ya
 - Importa MP3 y FLAC (botón **Importar canciones…** o arrastrando archivos o carpetas a la ventana).
-- Separa cada canción en **voz, batería, bajo y otros** con Demucs, en segundo plano y con barra de progreso.
+- Separa cada canción con IA en tu GPU, en segundo plano y con barra de progreso:
+  - **RoFormer Karaoke** (becruily) saca la voz principal con la mejor calidad abierta disponible.
+  - **Demucs** (htdemucs_ft) reparte el resto en **coros, batería, bajo y otros**.
+  - En **Ajustes…** puedes elegir RoFormer de voz completa o solo Demucs (más rápido).
 - Guarda todo en la **biblioteca** (`biblioteca/` dentro de esta carpeta). Si importas la misma canción dos veces, no la repite.
 - Reproductor de prueba con **volumen, silencio y solo por pista** (la voz arranca al 15 %, como voz guía).
 - Elegir la **salida de audio**, incluidos los dispositivos **ASIO**.
@@ -15,12 +18,17 @@ El plan completo está en [PLAN.md](PLAN.md).
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
 
-1. Descarga **`KaraokeIA-Setup.exe`** desde la pestaña *Actions* del repositorio (o desde *Releases* cuando publiquemos versiones).
+1. Descarga **`KaraokeIA-Setup-x.y.z.exe`** desde [Releases](https://github.com/MasYMas33/karaoke/releases/latest).
 2. Ábrelo. Se instala solo para tu usuario, sin pedir permisos de administrador, y crea el acceso directo **Karaoke IA**.
 3. La primera vez que abras la app te ofrece **descargar el motor de IA** (PyTorch con CUDA, unos 3 GB) con barra de progreso. Se guarda dentro de la carpeta de la app. Si dices “Más tarde”, puedes hacerlo luego en **Ajustes…**.
-4. La primera separación descarga además el modelo de Demucs (unos 80 MB; `htdemucs_ft` son unos 320 MB).
+4. La primera separación descarga además los modelos (RoFormer Karaoke 1,7 GB y Demucs unos 320 MB).
 
-Solo necesitas el driver de NVIDIA actualizado. Tu biblioteca se guarda en `Música\Karaoke IA` y no se borra al desinstalar.
+Solo necesitas el driver de NVIDIA actualizado.
+
+## Actualizaciones
+- La app busca versiones nuevas al abrirse (y con **Buscar actualizaciones**). Si hay una, la descarga y la instala **encima**, sin desinstalar, y vuelve a abrirse sola.
+- También puedes ejecutar un instalador nuevo a mano: se instala sobre el anterior.
+- Se conservan siempre: la biblioteca y los ajustes (`Música\Karaoke IA`), el motor de IA y los modelos (`%LOCALAPPDATA%\Karaoke IA`). Nada de eso se vuelve a descargar.
 
 ## Uso
 - Importa canciones con **Importar canciones…** o arrastrándolas a la ventana.

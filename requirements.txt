@@ -1,5 +1,7 @@
 # PyTorch con CUDA se instala aparte en instalar.bat (índice de PyTorch con cu128)
 demucs>=4.1.0
+audio-separator>=0.48
+onnxruntime
 PySide6>=6.7
 sounddevice>=0.4.6
 soundfile>=0.12.1

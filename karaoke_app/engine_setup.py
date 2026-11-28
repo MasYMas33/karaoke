@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from . import config
+
 TORCH_INDEX_URL = "https://download.pytorch.org/whl/cu128"
 APPROX_SIZE = "unos 3 GB"
 
@@ -30,6 +32,7 @@ _DOWNLOADING_RE = re.compile(r"^\s*Downloading (\S+)")
 
 
 def engine_installed() -> bool:
+    config.activate_engine_path()
     importlib.invalidate_caches()
     return importlib.util.find_spec("torch") is not None
 
@@ -41,7 +44,7 @@ def python_for_pip() -> str:
 
 
 def pip_args() -> list[str]:
-    return [
+    args = [
         "-m", "pip", "install",
         "--disable-pip-version-check",
         "--no-input",
@@ -49,6 +52,12 @@ def pip_args() -> list[str]:
         "torch",
         "--index-url", TORCH_INDEX_URL,
     ]
+    if config.INSTALLED:
+        # Fuera de la carpeta de la app: así sobrevive a las actualizaciones y no hay que
+        # volver a descargar 3 GB cada vez que instalas una versión nueva.
+        config.ENGINE_DIR.mkdir(parents=True, exist_ok=True)
+        args += ["--target", str(config.ENGINE_DIR), "--upgrade"]
+    return args
 
 
 def fmt_gb(n: int) -> str:
@@ -99,7 +108,8 @@ class EngineInstallDialog(QDialog):
             "Para separar las pistas con tu tarjeta NVIDIA, la app necesita PyTorch con CUDA "
             f"({APPROX_SIZE}). Se descarga una sola vez y se guarda dentro de la app; "
             "no se instala nada más en tu ordenador.<br><br>"
-            "La primera vez que separes una canción también se descarga el modelo de Demucs (unos 80 MB)."
+            "La primera vez que separes una canción también se descargan los modelos de separación "
+            "(unos 2 GB). Todo esto se conserva al instalar versiones nuevas de la app."
         )
         self.text.setWordWrap(True)
         layout.addWidget(self.text)

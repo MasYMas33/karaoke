@@ -90,7 +90,10 @@ class Song:
         return self.stems_dir / f"{name}.flac"
 
     def has_stems(self) -> bool:
-        return all(self.stem_path(n).exists() for n in config.STEM_NAMES)
+        return all(self.stem_path(n).exists() for n in config.REQUIRED_STEMS)
+
+    def available_stems(self) -> list[str]:
+        return [n for n in config.STEM_NAMES if self.stem_path(n).exists()]
 
     @property
     def display_name(self) -> str:
