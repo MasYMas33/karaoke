@@ -18,6 +18,8 @@ ml_collections
 scipy>=1.13,<2
 librosa>=0.10
 audioread
+six>=1.16
+resampy>=0.4
 pydub
 requests
 onnxruntime
