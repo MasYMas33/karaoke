@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QColor, QIcon, QPalette
 from PySide6.QtWidgets import QApplication
 
 from . import config
+from .engine_setup import engine_installed
 from .jobs import JobQueue
 from .library import Library
 from .ui.main_window import MainWindow
@@ -49,6 +51,10 @@ def main() -> int:
     app.setStyle("Fusion")
     app.setPalette(dark_palette())
     app.setStyleSheet(STYLE)
+    for icon in (config.APP_ROOT / "karaoke.ico", config.APP_ROOT / "packaging" / "karaoke.ico"):
+        if icon.exists():
+            app.setWindowIcon(QIcon(str(icon)))
+            break
 
     config.ensure_dirs()
     settings = config.Settings.load()
@@ -56,6 +62,8 @@ def main() -> int:
     jobs = JobQueue(library, settings)
     window = MainWindow(library, settings, jobs)
     window.show()
+    if not engine_installed():
+        QTimer.singleShot(400, window.offer_engine_install)
     code = app.exec()
     library.close()
     return code

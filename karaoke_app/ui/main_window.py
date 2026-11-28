@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from .. import config
 from .. import library as lib
+from ..engine_setup import EngineInstallDialog, engine_installed
 from ..jobs import JobQueue
 from ..player import MultitrackPlayer, output_devices
 from ..separation import device_description
@@ -105,7 +106,12 @@ class SettingsDialog(QDialog):
             self.device.addItem(label, key)
         self.device.setCurrentIndex(max(0, self.device.findData(settings.device)))
         form.addRow("Procesar con", self.device)
-        form.addRow("", QLabel(device_description(settings.device)))
+        form.addRow("", QLabel(device_description(settings.device) if engine_installed()
+                               else "Motor de IA sin descargar"))
+        if not engine_installed():
+            btn = QPushButton("Descargar motor de IA…")
+            btn.clicked.connect(lambda: (self.done(2)))
+            form.addRow("", btn)
 
         buttons = QDialogButtonBox()
         buttons.addButton("Guardar", QDialogButtonBox.AcceptRole)
@@ -139,7 +145,7 @@ class MainWindow(QMainWindow):
 
         self._build_toolbar()
         self._build_body()
-        self.statusBar().showMessage(f"Separación: {device_description(settings.device)}")
+        self._update_engine_status()
 
         jobs.progress.connect(self._on_progress)
         jobs.status_changed.connect(self._on_status_changed)
@@ -380,9 +386,29 @@ class MainWindow(QMainWindow):
 
     def open_settings(self) -> None:
         dlg = SettingsDialog(self.settings, self)
-        if dlg.exec():
+        result = dlg.exec()
+        if result == 2:
+            self.offer_engine_install()
+        elif result:
             dlg.apply()
+            self._update_engine_status()
+
+    def offer_engine_install(self) -> None:
+        dlg = EngineInstallDialog(self)
+        dlg.exec()
+        self._update_engine_status()
+        if dlg.succeeded:
+            # Reintentar las canciones que fallaron por falta del motor
+            for song in self.library.all_songs():
+                if song.status == lib.ERROR and "motor de IA" in song.error:
+                    self.jobs.enqueue_separation(song.id)
+            self.refresh()
+
+    def _update_engine_status(self) -> None:
+        if engine_installed():
             self.statusBar().showMessage(f"Separación: {device_description(self.settings.device)}")
+        else:
+            self.statusBar().showMessage("Falta el motor de IA: ve a Ajustes > Descargar motor de IA")
 
     # ---- detalle y reproductor ------------------------------------------
     def _on_selection(self) -> None:

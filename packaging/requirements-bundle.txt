@@ -1,0 +1,14 @@
+# Dependencias que van dentro del instalador (sin PyTorch: se descarga desde la app)
+PySide6-Essentials>=6.7
+sounddevice>=0.4.6
+soundfile>=0.12.1
+mutagen>=1.47
+numpy>=1.26
+# dependencias de Demucs (Demucs y julius se instalan con --no-deps para no arrastrar PyTorch)
+einops
+lameenc
+pyyaml
+safetensors
+sphn
+tqdm
+huggingface-hub

@@ -7,7 +7,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parent.parent
-LIBRARY_DIR = Path(os.environ.get("KARAOKE_LIBRARY", APP_ROOT / "biblioteca"))
+# Instalada con el instalador: la biblioteca va a Música\Karaoke IA (la carpeta de la app se
+# puede reemplazar al actualizar). Desde el código fuente: carpeta "biblioteca" junto al código.
+INSTALLED = (APP_ROOT / "instalado.txt").exists()
+_DEFAULT_LIBRARY = Path.home() / "Music" / "Karaoke IA" if INSTALLED else APP_ROOT / "biblioteca"
+LIBRARY_DIR = Path(os.environ.get("KARAOKE_LIBRARY", _DEFAULT_LIBRARY))
 SONGS_DIR = LIBRARY_DIR / "canciones"
 DB_PATH = LIBRARY_DIR / "karaoke.db"
 SETTINGS_PATH = LIBRARY_DIR / "ajustes.json"

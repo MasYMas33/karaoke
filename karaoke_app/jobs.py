@@ -82,6 +82,11 @@ class JobQueue(QObject):
                 self.finished.emit(song_id)
             except Cancelled:
                 self.library.set_status(song_id, lib.IMPORTED)
+            except ImportError as exc:
+                msg = "Falta el motor de IA. Descárgalo en Ajustes > Descargar motor de IA."
+                print(exc)
+                self.library.set_status(song_id, lib.ERROR, msg)
+                self.failed.emit(song_id, msg)
             except Exception as exc:
                 traceback.print_exc()
                 self.library.set_status(song_id, lib.ERROR, str(exc))
