@@ -33,6 +33,9 @@ class Settings:
     device: str = "auto"  # auto | cuda | cpu
     output_device: str = ""  # nombre "API :: dispositivo"; vacío = predeterminado
     stem_volumes: dict = field(default_factory=lambda: {"vocals": 0.15})
+    auto_lyrics: bool = True      # al terminar de separar, buscar y sincronizar la letra
+    search_online: bool = True    # buscar la letra en LRCLIB / lyrics.ovh
+    auto_transcribe: bool = True  # si no aparece, transcribirla de la voz con Whisper
 
     @classmethod
     def load(cls) -> "Settings":

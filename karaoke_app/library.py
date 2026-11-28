@@ -21,6 +21,25 @@ SEPARATING = "separando"
 SEPARATED = "separada"
 ERROR = "error"
 
+# Estado de la letra (columna aparte: una canción puede estar separada y con la letra pendiente)
+LYR_NONE = ""             # todavía no se ha buscado
+LYR_QUEUED = "en_cola"
+LYR_WORKING = "trabajando"
+LYR_TEXT = "texto"        # hay letra pero sin sincronizar palabra a palabra
+LYR_SYNCED = "sincronizada"
+LYR_MISSING = "sin_letra" # no se encontró ni se pudo transcribir
+LYR_ERROR = "error"
+
+LYRICS_LABELS = {
+    LYR_NONE: "—",
+    LYR_QUEUED: "En cola",
+    LYR_WORKING: "Sincronizando…",
+    LYR_TEXT: "Sin sincronizar",
+    LYR_SYNCED: "Sincronizada",
+    LYR_MISSING: "Sin letra",
+    LYR_ERROR: "Error",
+}
+
 STATUS_LABELS = {
     IMPORTED: "Importada",
     QUEUED: "En cola",
@@ -48,9 +67,19 @@ CREATE TABLE IF NOT EXISTS songs (
     lyrics_synced INTEGER NOT NULL DEFAULT 0,
     video_file    TEXT NOT NULL DEFAULT '',
     created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL
+    updated_at    TEXT NOT NULL,
+    lyrics_status TEXT NOT NULL DEFAULT '',
+    lyrics_source TEXT NOT NULL DEFAULT '',
+    lyrics_error  TEXT NOT NULL DEFAULT ''
 );
 """
+
+# Columnas añadidas después de la fase 1 (las bibliotecas antiguas se actualizan solas)
+MIGRATIONS = {
+    "lyrics_status": "TEXT NOT NULL DEFAULT ''",
+    "lyrics_source": "TEXT NOT NULL DEFAULT ''",
+    "lyrics_error": "TEXT NOT NULL DEFAULT ''",
+}
 
 
 @dataclass
@@ -73,6 +102,9 @@ class Song:
     video_file: str
     created_at: str
     updated_at: str
+    lyrics_status: str = ""
+    lyrics_source: str = ""
+    lyrics_error: str = ""
 
     @property
     def folder_path(self) -> Path:
@@ -85,6 +117,15 @@ class Song:
     @property
     def stems_dir(self) -> Path:
         return self.folder_path / "stems"
+
+    @property
+    def vocals_path(self) -> Path:
+        return self.stem_path("vocals")
+
+    def load_lyrics(self):
+        from .lyrics import Lyrics
+
+        return Lyrics.load(self.folder_path) if self.folder else None
 
     def stem_path(self, name: str) -> Path:
         return self.stems_dir / f"{name}.flac"
@@ -124,10 +165,19 @@ class Library:
         self._conn = sqlite3.connect(str(db_path or config.DB_PATH), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(songs)")}
+        for name, decl in MIGRATIONS.items():
+            if name not in cols:
+                self._conn.execute(f"ALTER TABLE songs ADD COLUMN {name} {decl}")
         self._conn.commit()
         # Trabajos que se quedaron a medias al cerrar la app vuelven a "importada"
         self._conn.execute(
             "UPDATE songs SET status=? WHERE status IN (?, ?)", (IMPORTED, QUEUED, SEPARATING)
+        )
+        self._conn.execute(
+            "UPDATE songs SET lyrics_status=CASE WHEN lyrics_synced=1 THEN ? WHEN lyrics_text<>'' THEN ?"
+            " ELSE ? END WHERE lyrics_status IN (?, ?)",
+            (LYR_SYNCED, LYR_TEXT, LYR_NONE, LYR_QUEUED, LYR_WORKING),
         )
         self._conn.commit()
 
@@ -136,9 +186,9 @@ class Library:
         sql = "SELECT * FROM songs"
         args: tuple = ()
         if search:
-            sql += " WHERE title LIKE ? OR artist LIKE ? OR album LIKE ?"
+            sql += " WHERE title LIKE ? OR artist LIKE ? OR album LIKE ? OR lyrics_text LIKE ?"
             like = f"%{search}%"
-            args = (like, like, like)
+            args = (like, like, like, like)
         sql += " ORDER BY artist COLLATE NOCASE, title COLLATE NOCASE"
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
@@ -204,6 +254,25 @@ class Library:
 
     def set_status(self, song_id: int, status: str, error: str = "") -> None:
         self.update(song_id, status=status, error=error)
+
+    def set_lyrics_status(self, song_id: int, status: str, error: str = "") -> None:
+        self.update(song_id, lyrics_status=status, lyrics_error=error)
+
+    def save_lyrics(self, song_id: int, lyrics) -> None:
+        """Guarda la letra en lyrics.json y su resumen en la base de datos."""
+        song = self.get(song_id)
+        if song is None:
+            return
+        if lyrics is None or not lyrics.lines:
+            (song.folder_path / "lyrics.json").unlink(missing_ok=True)
+            self.update(song_id, lyrics_text="", lyrics_synced=0, language="", lyrics_source="",
+                        lyrics_status=LYR_NONE, lyrics_error="")
+            return
+        lyrics.save(song.folder_path)
+        synced = lyrics.is_synced()
+        self.update(song_id, lyrics_text=lyrics.text, lyrics_synced=int(synced),
+                    language=lyrics.language, lyrics_source=lyrics.source,
+                    lyrics_status=LYR_SYNCED if synced else LYR_TEXT, lyrics_error="")
 
     def delete(self, song_id: int) -> None:
         song = self.get(song_id)

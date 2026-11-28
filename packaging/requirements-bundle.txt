@@ -12,3 +12,5 @@ safetensors
 sphn
 tqdm
 huggingface-hub
+# Letra: Whisper y wav2vec2 (los modelos se descargan desde la app la primera vez)
+transformers>=4.56

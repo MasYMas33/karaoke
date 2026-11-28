@@ -99,7 +99,8 @@ class EngineInstallDialog(QDialog):
             "Para separar las pistas con tu tarjeta NVIDIA, la app necesita PyTorch con CUDA "
             f"({APPROX_SIZE}). Se descarga una sola vez y se guarda dentro de la app; "
             "no se instala nada más en tu ordenador.<br><br>"
-            "La primera vez que separes una canción también se descarga el modelo de Demucs (unos 80 MB)."
+            "La primera vez que separes una canción también se descarga el modelo de Demucs (unos 80 MB), "
+            "y la primera vez que sincronices una letra, el modelo de voz de ese idioma (de 0,4 a 1,3 GB)."
         )
         self.text.setWordWrap(True)
         layout.addWidget(self.text)

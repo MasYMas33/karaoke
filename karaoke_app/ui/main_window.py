@@ -1,4 +1,4 @@
-"""Ventana principal: biblioteca, cola de separación y reproductor de prueba."""
+"""Ventana principal: biblioteca, cola de trabajos, letra y reproductor de prueba."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -32,9 +34,10 @@ from PySide6.QtWidgets import (
 from .. import config
 from .. import library as lib
 from ..engine_setup import EngineInstallDialog, engine_installed
-from ..jobs import JobQueue
+from ..jobs import SEPARATE, JobQueue
 from ..player import MultitrackPlayer, output_devices
 from ..separation import device_description
+from .lyrics_ui import LyricsPanel
 
 
 def fmt_time(seconds: float) -> str:
@@ -91,7 +94,7 @@ class StemStrip(QWidget):
 class SettingsDialog(QDialog):
     def __init__(self, settings: config.Settings, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Ajustes de separación")
+        self.setWindowTitle("Ajustes")
         self.settings = settings
         form = QFormLayout(self)
 
@@ -113,6 +116,16 @@ class SettingsDialog(QDialog):
             btn.clicked.connect(lambda: (self.done(2)))
             form.addRow("", btn)
 
+        self.auto_lyrics = QCheckBox("Buscar y sincronizar la letra al terminar de separar")
+        self.auto_lyrics.setChecked(settings.auto_lyrics)
+        self.search_online = QCheckBox("Buscar la letra en internet (LRCLIB, lyrics.ovh)")
+        self.search_online.setChecked(settings.search_online)
+        self.auto_transcribe = QCheckBox("Si no aparece, transcribirla de la voz con Whisper")
+        self.auto_transcribe.setChecked(settings.auto_transcribe)
+        form.addRow("Letra", self.auto_lyrics)
+        form.addRow("", self.search_online)
+        form.addRow("", self.auto_transcribe)
+
         buttons = QDialogButtonBox()
         buttons.addButton("Guardar", QDialogButtonBox.AcceptRole)
         buttons.addButton("Cancelar", QDialogButtonBox.RejectRole)
@@ -123,11 +136,14 @@ class SettingsDialog(QDialog):
     def apply(self) -> None:
         self.settings.demucs_model = self.model.currentData()
         self.settings.device = self.device.currentData()
+        self.settings.auto_lyrics = self.auto_lyrics.isChecked()
+        self.settings.search_online = self.search_online.isChecked()
+        self.settings.auto_transcribe = self.auto_transcribe.isChecked()
         self.settings.save()
 
 
 class MainWindow(QMainWindow):
-    COLS = ["Título", "Artista", "Duración", "Estado"]
+    COLS = ["Título", "Artista", "Duración", "Pistas", "Letra"]
 
     def __init__(self, library: lib.Library, settings: config.Settings, jobs: JobQueue):
         super().__init__()
@@ -138,6 +154,7 @@ class MainWindow(QMainWindow):
         self.player.device_label = settings.output_device
         self.current_song: lib.Song | None = None
         self.progress_by_song: dict[int, tuple[float, str]] = {}
+        self.lyrics_progress: dict[int, tuple[float, str]] = {}
 
         self.setWindowTitle("Karaoke IA")
         self.resize(1200, 720)
@@ -173,6 +190,11 @@ class MainWindow(QMainWindow):
         self.act_separate.setToolTip("Separa voz, batería, bajo y otros con IA (Demucs)")
         self.act_separate.triggered.connect(self.separate_selected)
         tb.addAction(self.act_separate)
+
+        self.act_lyrics = QAction("Sincronizar letra", self)
+        self.act_lyrics.setToolTip("Busca la letra si falta y la sincroniza palabra a palabra con la voz")
+        self.act_lyrics.triggered.connect(self.lyrics_selected)
+        tb.addAction(self.act_lyrics)
 
         self.act_cancel = QAction("Cancelar", self)
         self.act_cancel.triggered.connect(self.cancel_selected)
@@ -222,6 +244,7 @@ class MainWindow(QMainWindow):
         hh.setSectionResizeMode(1, QHeaderView.Stretch)
         hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(4, QHeaderView.ResizeToContents)
         self.table.itemSelectionChanged.connect(self._on_selection)
         self.table.doubleClicked.connect(lambda _i: self._play_selected())
         lv.addWidget(self.empty_hint)
@@ -256,7 +279,16 @@ class MainWindow(QMainWindow):
             mixer.addWidget(strip)
         self.mixer_box = QWidget()
         self.mixer_box.setLayout(mixer)
-        rv.addWidget(self.mixer_box, 1)
+
+        self.lyrics_panel = LyricsPanel(self.library)
+        self.lyrics_panel.player = self.player
+        self.lyrics_panel.load_player = self._load_current
+        self.lyrics_panel.request_sync.connect(self._sync_current)
+        self.lyrics_panel.lyrics_changed.connect(self.refresh)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.lyrics_panel, "Letra")
+        self.tabs.addTab(self.mixer_box, "Mezclador")
+        rv.addWidget(self.tabs, 1)
 
         transport = QHBoxLayout()
         self.btn_play = QPushButton("Reproducir")
@@ -295,7 +327,8 @@ class MainWindow(QMainWindow):
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(songs))
         for row, song in enumerate(songs):
-            values = [song.title, song.artist, fmt_time(song.duration), self._status_text(song)]
+            values = [song.title, song.artist, fmt_time(song.duration), self._status_text(song),
+                      self._lyrics_text(song)]
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setData(Qt.UserRole, song.id)
@@ -303,6 +336,8 @@ class MainWindow(QMainWindow):
                     item.setData(Qt.UserRole + 1, song.duration)
                 if col == 3 and song.status == lib.ERROR:
                     item.setToolTip(song.error)
+                if col == 4 and song.lyrics_error:
+                    item.setToolTip(song.lyrics_error)
                 self.table.setItem(row, col, item)
         self.table.setSortingEnabled(True)
         has_any = bool(songs) or bool(self.search.text())
@@ -317,6 +352,11 @@ class MainWindow(QMainWindow):
         if song.status == lib.SEPARATING and song.id in self.progress_by_song:
             return f"Separando… {int(self.progress_by_song[song.id][0] * 100)} %"
         return lib.STATUS_LABELS.get(song.status, song.status)
+
+    def _lyrics_text(self, song: lib.Song) -> str:
+        if song.lyrics_status == lib.LYR_WORKING and song.id in self.lyrics_progress:
+            return f"Sincronizando… {int(self.lyrics_progress[song.id][0] * 100)} %"
+        return lib.LYRICS_LABELS.get(song.lyrics_status, song.lyrics_status)
 
     def selected_ids(self) -> list[int]:
         rows = {i.row() for i in self.table.selectedItems()}
@@ -354,6 +394,22 @@ class MainWindow(QMainWindow):
             if song and song.status not in (lib.QUEUED, lib.SEPARATING):
                 self.jobs.enqueue_separation(sid)
         self.refresh()
+
+    def lyrics_selected(self) -> None:
+        for sid in self.selected_ids():
+            song = self.library.get(sid)
+            if song and song.status not in (lib.SEPARATED,) and not song.has_stems():
+                # Sin pistas todavía: primero separar (la letra se busca sola al terminar)
+                if song.status not in (lib.QUEUED, lib.SEPARATING):
+                    self.jobs.enqueue_separation(sid)
+                continue
+            self.jobs.enqueue_lyrics(sid)
+        self.refresh()
+
+    def _sync_current(self, transcribe: bool) -> None:
+        if self.current_song:
+            self.jobs.enqueue_lyrics(self.current_song.id, transcribe=transcribe)
+            self.refresh()
 
     def cancel_selected(self) -> None:
         for sid in self.selected_ids():
@@ -402,6 +458,8 @@ class MainWindow(QMainWindow):
             for song in self.library.all_songs():
                 if song.status == lib.ERROR and "motor de IA" in song.error:
                     self.jobs.enqueue_separation(song.id)
+                elif song.lyrics_status == lib.LYR_ERROR and "motor de IA" in song.lyrics_error:
+                    self.jobs.enqueue_lyrics(song.id)
             self.refresh()
 
     def _update_engine_status(self) -> None:
@@ -424,6 +482,8 @@ class MainWindow(QMainWindow):
 
     def _update_detail(self) -> None:
         song = self.current_song = (self.library.get(self.current_song.id) if self.current_song else None)
+        self.lyrics_panel.set_song(song, busy=bool(song and song.lyrics_status in (lib.LYR_QUEUED,
+                                                                                  lib.LYR_WORKING)))
         if song is None:
             self.song_title.setText("Elige una canción")
             self.song_status.setText("Importa MP3 o FLAC y la app separará las pistas automáticamente.")
@@ -437,6 +497,11 @@ class MainWindow(QMainWindow):
         busy = song.status in (lib.QUEUED, lib.SEPARATING)
         if song.status == lib.SEPARATING:
             frac, msg = self.progress_by_song.get(song.id, (0.0, "Empezando…"))
+            self.song_status.setText(msg)
+            self.job_bar.setValue(int(frac * 1000))
+            self.job_bar.show()
+        elif song.lyrics_status in (lib.LYR_WORKING, lib.LYR_QUEUED):
+            frac, msg = self.lyrics_progress.get(song.id, (0.0, "Letra en cola…"))
             self.song_status.setText(msg)
             self.job_bar.setValue(int(frac * 1000))
             self.job_bar.show()
@@ -510,34 +575,43 @@ class MainWindow(QMainWindow):
             if not self.pos_slider.isSliderDown():
                 self.pos_slider.setValue(int(self.player.position / self.player.length * 1000))
             self.time_label.setText(f"{fmt_time(self.player.time)} / {fmt_time(self.player.duration)}")
+            self.lyrics_panel.update_time(self.player.time)
         else:
             self.time_label.setText("0:00 / 0:00")
         if not self.player.playing and self.btn_play.text() == "Pausa":
             self.btn_play.setText("Reproducir")
 
     # ---- señales de la cola ----------------------------------------------
-    def _on_progress(self, song_id: int, frac: float, msg: str) -> None:
-        self.progress_by_song[song_id] = (frac, msg)
+    def _on_progress(self, song_id: int, kind: str, frac: float, msg: str) -> None:
+        col = 3 if kind == SEPARATE else 4
+        store = self.progress_by_song if kind == SEPARATE else self.lyrics_progress
+        store[song_id] = (frac, msg)
+        label = "Separando…" if kind == SEPARATE else "Sincronizando…"
         for row in range(self.table.rowCount()):
-            item = self.table.item(row, 3)
+            item = self.table.item(row, col)
             if item and item.data(Qt.UserRole) == song_id:
-                item.setText(f"Separando… {int(frac * 100)} %")
+                item.setText(f"{label} {int(frac * 100)} %")
         if self.current_song and self.current_song.id == song_id:
             self.song_status.setText(msg)
             self.job_bar.setValue(int(frac * 1000))
             self.job_bar.show()
 
     def _on_status_changed(self, song_id: int) -> None:
-        if self.library.get(song_id) and self.library.get(song_id).status != lib.SEPARATING:
+        song = self.library.get(song_id)
+        if song and song.status != lib.SEPARATING:
             self.progress_by_song.pop(song_id, None)
-        if self.current_song and self.current_song.id == song_id and not self.player.playing:
+        if song and song.lyrics_status != lib.LYR_WORKING:
+            self.lyrics_progress.pop(song_id, None)
+        if (self.current_song and self.current_song.id == song_id and not self.player.playing
+                and song and "original" in self.player.tracks and song.has_stems()):
             self.player.unload()  # recargar con las pistas nuevas
         self.refresh()
 
-    def _on_failed(self, song_id: int, message: str) -> None:
+    def _on_failed(self, song_id: int, kind: str, message: str) -> None:
         song = self.library.get(song_id)
         name = song.display_name if song else f"#{song_id}"
-        self.statusBar().showMessage(f"No se pudo separar {name}: {message}", 15000)
+        what = "separar" if kind == SEPARATE else "sincronizar la letra de"
+        self.statusBar().showMessage(f"No se pudo {what} {name}: {message}", 15000)
 
     # ---- arrastrar y soltar ----------------------------------------------
     def dragEnterEvent(self, event):

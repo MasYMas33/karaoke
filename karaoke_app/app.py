@@ -17,6 +17,7 @@ STYLE = """
 QWidget { font-size: 10.5pt; }
 QLabel#songTitle { font-size: 16pt; font-weight: 600; }
 QLabel#stemTitle { font-weight: 600; }
+QLabel#lyricsPreview { background: #111214; border: 1px solid #333; border-radius: 6px; padding: 12px; font-size: 14pt; }
 QLabel#hint { color: #9aa0a6; font-size: 12pt; }
 QPushButton { padding: 6px 12px; }
 QPushButton:checked { background: #b3261e; color: white; }
