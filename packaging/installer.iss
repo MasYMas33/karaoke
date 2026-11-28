@@ -1,4 +1,4 @@
-; Instalador de Karaoke IA (Inno Setup 6)
+﻿; Instalador de Karaoke IA (Inno Setup 6)
 ; Compilar con:  iscc /DAppVersion=0.1.0 packaging\installer.iss
 #ifndef AppVersion
   #define AppVersion "0.1.0"
