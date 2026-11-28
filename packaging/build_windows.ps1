@@ -49,7 +49,7 @@ Set-Content -Path (Join-Path $Dist "instalado.txt") -Value "Instalado con el ins
 
 # 6. Comprobación: la app importa sin errores (sin PyTorch todavía)
 Push-Location $Dist
-& $py -c "import karaoke_app.app, karaoke_app.separation, karaoke_app.engine_setup, julius, demucs; print('Importaciones OK')"
+& $py -c "import importlib.util as u, karaoke_app.app, karaoke_app.separation, karaoke_app.engine_setup; assert u.find_spec('julius') and u.find_spec('demucs.apply'); print('Importaciones OK')"
 $code = $LASTEXITCODE
 Pop-Location
 if ($code -ne 0) { throw "La app no importa correctamente" }
