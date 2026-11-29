@@ -169,11 +169,13 @@ class QueuePanel(QWidget):
         layout.setContentsMargins(0, 4, 0, 0)
 
         head = QHBoxLayout()
-        self.title = QLabel("<b>Cola de análisis</b>")
+        self.title = QLabel("Cola de análisis")
+        self.title.setObjectName("queueTitle")
         head.addWidget(self.title)
         head.addStretch(1)
         layout.addLayout(head)
         self.now = QLabel("")
+        self.now.setObjectName("queueNow")
         self.now.setWordWrap(True)
         layout.addWidget(self.now)
 
@@ -182,23 +184,28 @@ class QueuePanel(QWidget):
         self.list.setDragDropMode(QAbstractItemView.InternalMove)
         self.list.setDefaultDropAction(Qt.MoveAction)
         self.list.setToolTip("Arrastra las canciones para cambiar el orden")
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.setWordWrap(True)
+        self.list.setTextElideMode(Qt.ElideRight)
         self.list.model().rowsMoved.connect(self._dragged)
         self.list.itemSelectionChanged.connect(self._update_buttons)
-        self.list.setMaximumHeight(170)
-        layout.addWidget(self.list)
+        layout.addWidget(self.list, 1)
 
         row = QHBoxLayout()
-        self.btn_first = QPushButton("Poner la primera")
+        self.btn_first = QPushButton("Primera")
+        self.btn_first.setToolTip("Poner la primera de la cola")
         self.btn_first.clicked.connect(self._first)
         self.btn_up = QPushButton("Subir")
         self.btn_up.clicked.connect(lambda: self._move(-1))
         self.btn_down = QPushButton("Bajar")
         self.btn_down.clicked.connect(lambda: self._move(1))
-        self.btn_remove = QPushButton("Quitar de la cola")
+        self.btn_remove = QPushButton("Quitar")
+        self.btn_remove.setToolTip("Quitar de la cola")
         self.btn_remove.clicked.connect(self._remove)
+        row.setSpacing(4)
         for b in (self.btn_first, self.btn_up, self.btn_down, self.btn_remove):
+            b.setStyleSheet("padding: 5px 6px;")
             row.addWidget(b)
-        row.addStretch(1)
         layout.addLayout(row)
 
         self._now_msg = ""
@@ -221,13 +228,13 @@ class QueuePanel(QWidget):
         for pos, sid in enumerate(self.jobs.pending_songs(), start=1):
             song = self.library.get(sid)
             name = song.display_name if song else f"#{sid}"
-            item = QListWidgetItem(f"{pos}. {name}  ·  {', '.join(kinds.get(sid, []))}")
+            item = QListWidgetItem(f"{pos}. {name}\n     {', '.join(kinds.get(sid, []))}")
             item.setData(Qt.UserRole, sid)
             self.list.addItem(item)
             item.setSelected(sid in selected)
         self.list.blockSignals(False)
         n = self.list.count()
-        self.title.setText(f"<b>Cola de análisis</b> ({n} en espera)" if n else "<b>Cola de análisis</b>")
+        self.title.setText(f"Cola de análisis · {n}" if n else "Cola de análisis")
         self._update_now()
         self._update_buttons()
 
@@ -242,14 +249,16 @@ class QueuePanel(QWidget):
         if current is None:
             self._now_msg = ""
             waiting = self.list.count()
-            self.now.setText("Esperando…" if waiting else
-                             "No hay nada en cola. Selecciona canciones en la biblioteca y pulsa “Analizar”.")
+            self.now.setText("Empezando…" if waiting else
+                             "No hay nada en cola.\nSelecciona canciones en la biblioteca y pulsa "
+                             "“Analizar selección”.")
             return
         kind, sid = current
         song = self.library.get(sid)
         name = song.display_name if song else f"#{sid}"
         what = "Separando pistas" if kind == SEPARATE else "Letra"
-        self.now.setText(f"Ahora: <b>{name}</b> · {self._now_msg or what + '…'}")
+        self.now.setText(f"<span style='color:#8b9098'>AHORA</span><br><b>{name}</b><br>"
+                         f"<span style='color:#c9ccd1'>{self._now_msg or what + '…'}</span>")
 
     def selected_ids(self) -> list[int]:
         return [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())

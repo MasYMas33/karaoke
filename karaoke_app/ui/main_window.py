@@ -4,15 +4,18 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QColor, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -24,6 +27,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -96,40 +100,59 @@ class StemStrip(QWidget):
 
 
 class SettingsDialog(QDialog):
+    """Ajustes agrupados por tema: audio, separación de pistas y letra."""
+
     def __init__(self, settings: config.Settings, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Ajustes")
+        self.setMinimumWidth(560)
         self.settings = settings
-        form = QFormLayout(self)
+        layout = QVBoxLayout(self)
 
+        def group(title: str) -> QFormLayout:
+            box = QGroupBox(title)
+            form = QFormLayout(box)
+            form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+            layout.addWidget(box)
+            return form
+
+        audio = group("Audio")
+        self.output = QComboBox()
+        self.output.addItem("Predeterminada de Windows", "")
+        for dev in output_devices():
+            self.output.addItem(dev.label, dev.label)
+        self.output.setCurrentIndex(max(0, self.output.findData(settings.output_device)))
+        audio.addRow("Salida de audio", self.output)
+
+        sep = group("Separación de pistas")
         self.mode = QComboBox()
         for key, label in config.SEPARATION_MODES.items():
             self.mode.addItem(label, key)
         self.mode.setCurrentIndex(max(0, self.mode.findData(settings.separation_mode)))
-        form.addRow("Separación de la voz", self.mode)
-
+        sep.addRow("Voz", self.mode)
         self.model = QComboBox()
         for key, label in config.DEMUCS_MODELS.items():
             self.model.addItem(label, key)
         self.model.setCurrentIndex(max(0, self.model.findData(settings.demucs_model)))
-        form.addRow("Batería, bajo y otros", self.model)
-        note = QLabel("Los cambios se aplican a las canciones que separes a partir de ahora. "
-                      "Para rehacer una ya separada, selecciónala y pulsa “Separar pistas”.")
-        note.setWordWrap(True)
-        form.addRow("", note)
-
+        sep.addRow("Batería, bajo y otros", self.model)
         self.device = QComboBox()
         for key, label in (("auto", "Automático (GPU si hay)"), ("cuda", "GPU NVIDIA"), ("cpu", "CPU")):
             self.device.addItem(label, key)
         self.device.setCurrentIndex(max(0, self.device.findData(settings.device)))
-        form.addRow("Procesar con", self.device)
-        form.addRow("", QLabel(device_description(settings.device) if engine_installed()
-                               else "Motor de IA sin descargar"))
+        sep.addRow("Procesar con", self.device)
+        sep.addRow("", QLabel(device_description(settings.device) if engine_installed()
+                              else "Motor de IA sin descargar"))
         if not engine_installed():
             btn = QPushButton("Descargar motor de IA…")
             btn.clicked.connect(lambda: (self.done(2)))
-            form.addRow("", btn)
+            sep.addRow("", btn)
+        note = QLabel("Se aplica a lo que separes a partir de ahora. Para rehacer una canción, "
+                      "usa “Más acciones > Volver a separar pistas”.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        layout.addWidget(note)
 
+        lyr = group("Letra")
         self.auto_lyrics = QCheckBox("Buscar y sincronizar la letra al terminar de separar")
         self.auto_lyrics.setChecked(settings.auto_lyrics)
         self.search_online = QCheckBox("Buscar la letra en internet (LRCLIB, lyrics.ovh)")
@@ -144,20 +167,22 @@ class SettingsDialog(QDialog):
         for key, label in WHISPER_LABELS.items():
             self.whisper.addItem(label, key)
         self.whisper.setCurrentIndex(max(0, self.whisper.findData(settings.whisper_model)))
-        form.addRow("Letra", self.auto_lyrics)
-        form.addRow("", self.search_online)
-        form.addRow("", self.auto_transcribe)
-        form.addRow("", self.verify_lyrics)
-        form.addRow("Reconocer la voz", self.whisper)
+        for cb in (self.auto_lyrics, self.search_online, self.auto_transcribe, self.verify_lyrics):
+            lyr.addRow(cb)
+        whisper_row = QHBoxLayout()
+        whisper_row.addWidget(QLabel("Reconocer la voz con"))
+        whisper_row.addWidget(self.whisper, 1)
+        lyr.addRow(whisper_row)
 
         buttons = QDialogButtonBox()
         buttons.addButton("Guardar", QDialogButtonBox.AcceptRole)
         buttons.addButton("Cancelar", QDialogButtonBox.RejectRole)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        form.addRow(buttons)
+        layout.addWidget(buttons)
 
     def apply(self) -> None:
+        self.settings.output_device = self.output.currentData()
         self.settings.separation_mode = self.mode.currentData()
         self.settings.demucs_model = self.model.currentData()
         self.settings.device = self.device.currentData()
@@ -215,143 +240,218 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(500, self.scan_music_folders)
 
     # ---- construcción ----------------------------------------------------
+    # Distribución inspirada en las apps de karaoke (KaraFun, Singa): menú lateral, contenido en el
+    # centro, la cola a la derecha y el reproductor siempre visible abajo.
     def _build_toolbar(self) -> None:
-        tb = QToolBar("Principal")
-        tb.setMovable(False)
-        self.addToolBar(tb)
+        """Acciones (con atajos de teclado). Se usan en botones y menús, ya no hay barra de herramientas."""
+        def action(text, slot, tip="", shortcut=None):
+            act = QAction(text, self)
+            act.triggered.connect(slot)
+            if tip:
+                act.setToolTip(tip)
+                act.setStatusTip(tip)
+            if shortcut is not None:
+                act.setShortcut(shortcut)
+            self.addAction(act)  # para que el atajo funcione en toda la ventana
+            return act
 
-        self.act_import = QAction("Importar canciones…", self)
-        self.act_import.setShortcut(QKeySequence.Open)
-        self.act_import.triggered.connect(self.import_dialog)
-        tb.addAction(self.act_import)
+        self.act_import = action("Importar canciones…", self.import_dialog,
+                                 "Copia archivos MP3 o FLAC sueltos a la biblioteca", QKeySequence.Open)
+        self.act_folders = action("Carpetas de música…", self.open_folders,
+                                  "Elige carpetas para que sus canciones aparezcan en la biblioteca")
+        self.act_analyze = action("Analizar", self.analyze_selected,
+                                  "Pone las canciones seleccionadas al final de la cola: separa las pistas "
+                                  "y sincroniza la letra", QKeySequence("Ctrl+Return"))
+        self.act_analyze_next = action("Analizar a continuación", lambda: self.analyze_selected(first=True),
+                                       "Pone las canciones seleccionadas las primeras de la cola")
+        self.act_analyze_all = action("Analizar todo lo pendiente", self.analyze_pending,
+                                      "Pone en cola todas las canciones sin analizar, en el orden de la tabla")
+        self.act_separate = action("Volver a separar pistas", self.separate_selected,
+                                   "Separa voz, coros, batería, bajo y otros con IA")
+        self.act_lyrics = action("Volver a sincronizar la letra", self.lyrics_selected,
+                                 "Busca la letra si falta y la sincroniza palabra a palabra con la voz")
+        self.act_cancel = action("Quitar de la cola", self.cancel_selected,
+                                 "Cancela lo que se esté haciendo con las canciones seleccionadas")
+        self.act_delete = action("Borrar de la biblioteca…", self.delete_selected, "", QKeySequence.Delete)
+        self.act_settings = action("Ajustes", self.open_settings, "", QKeySequence.Preferences)
+        self.act_update = action("Buscar actualizaciones", lambda: self.check_updates(manual=True))
 
-        self.act_folders = QAction("Carpetas de música…", self)
-        self.act_folders.setToolTip("Elige carpetas para que sus canciones aparezcan en la biblioteca")
-        self.act_folders.triggered.connect(self.open_folders)
-        tb.addAction(self.act_folders)
-        tb.addSeparator()
+    def _nav_button(self, text: str, tip: str = "") -> QPushButton:
+        b = QPushButton(text)
+        b.setObjectName("navButton")
+        b.setCheckable(True)
+        b.setCursor(Qt.PointingHandCursor)
+        if tip:
+            b.setToolTip(tip)
+        return b
 
-        self.act_analyze = QAction("Analizar", self)
-        self.act_analyze.setToolTip("Pone las canciones seleccionadas al final de la cola: "
-                                    "separa las pistas y sincroniza la letra")
-        self.act_analyze.setShortcut(QKeySequence("Ctrl+Return"))
-        self.act_analyze.triggered.connect(self.analyze_selected)
-        tb.addAction(self.act_analyze)
+    def _build_sidebar(self) -> QWidget:
+        side = QFrame()
+        side.setObjectName("sidebar")
+        side.setFixedWidth(210)
+        v = QVBoxLayout(side)
+        v.setContentsMargins(12, 16, 12, 12)
+        v.setSpacing(4)
+        logo = QLabel("Karaoke IA")
+        logo.setObjectName("logo")
+        v.addWidget(logo)
+        v.addSpacing(14)
 
-        self.act_analyze_next = QAction("Analizar a continuación", self)
-        self.act_analyze_next.setToolTip("Pone las canciones seleccionadas las primeras de la cola")
-        self.act_analyze_next.triggered.connect(lambda: self.analyze_selected(first=True))
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        self.nav_library = self._nav_button("Biblioteca", "Todas tus canciones")
+        self.nav_song = self._nav_button("Canción", "Letra y mezclador de la canción elegida")
+        for i, b in enumerate((self.nav_library, self.nav_song)):
+            self.nav_group.addButton(b, i)
+            v.addWidget(b)
+        self.nav_group.idClicked.connect(self.show_page)
 
-        self.act_analyze_all = QAction("Analizar todo lo pendiente", self)
-        self.act_analyze_all.setToolTip("Pone en cola todas las canciones sin analizar, en el orden de la tabla")
-        self.act_analyze_all.triggered.connect(self.analyze_pending)
-        tb.addAction(self.act_analyze_all)
+        v.addSpacing(18)
+        section = QLabel("AÑADIR MÚSICA")
+        section.setObjectName("sectionLabel")
+        v.addWidget(section)
+        for act in (self.act_folders, self.act_import):
+            b = QPushButton(act.text())
+            b.setObjectName("sideLink")
+            b.setToolTip(act.toolTip())
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(act.trigger)
+            v.addWidget(b)
 
-        self.act_separate = QAction("Separar pistas", self)
-        self.act_separate.setToolTip("Separa voz, batería, bajo y otros con IA (Demucs)")
-        self.act_separate.triggered.connect(self.separate_selected)
+        v.addStretch(1)
+        self.engine_label = QLabel("")
+        self.engine_label.setObjectName("muted")
+        self.engine_label.setWordWrap(True)
+        v.addWidget(self.engine_label)
+        for act in (self.act_settings, self.act_update):
+            b = QPushButton(act.text())
+            b.setObjectName("sideLink")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(act.trigger)
+            v.addWidget(b)
+        ver = QLabel(f"Versión {__version__}")
+        ver.setObjectName("muted")
+        v.addWidget(ver)
+        return side
 
-        self.act_lyrics = QAction("Sincronizar letra", self)
-        self.act_lyrics.setToolTip("Busca la letra si falta y la sincroniza palabra a palabra con la voz")
-        self.act_lyrics.triggered.connect(self.lyrics_selected)
+    def _build_library_page(self) -> QWidget:
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(24, 20, 24, 12)
+        v.setSpacing(12)
 
-        self.act_cancel = QAction("Cancelar", self)
-        self.act_cancel.triggered.connect(self.cancel_selected)
-        tb.addAction(self.act_cancel)
+        head = QHBoxLayout()
+        title = QLabel("Biblioteca")
+        title.setObjectName("pageTitle")
+        self.count_label = QLabel("")
+        self.count_label.setObjectName("muted")
+        head.addWidget(title)
+        head.addWidget(self.count_label, 0, Qt.AlignBottom)
+        head.addStretch(1)
+        v.addLayout(head)
 
-        self.act_delete = QAction("Borrar de la biblioteca", self)
-        self.act_delete.setShortcut(QKeySequence.Delete)
-        self.act_delete.triggered.connect(self.delete_selected)
-        tb.addAction(self.act_delete)
-
-        tb.addSeparator()
-        self.act_settings = QAction("Ajustes…", self)
-        self.act_settings.triggered.connect(self.open_settings)
-        tb.addAction(self.act_settings)
-
-        self.act_update = QAction("Buscar actualizaciones", self)
-        self.act_update.triggered.connect(lambda: self.check_updates(manual=True))
-        tb.addAction(self.act_update)
-
-        spacer = QWidget()
-        spacer.setSizePolicy(spacer.sizePolicy().horizontalPolicy().Expanding,
-                             spacer.sizePolicy().verticalPolicy())
-        tb.addWidget(spacer)
+        row = QHBoxLayout()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Buscar título, artista o álbum")
+        self.search.setObjectName("search")
+        self.search.setPlaceholderText("Buscar título, artista, álbum o letra")
         self.search.setClearButtonEnabled(True)
-        self.search.setMaximumWidth(320)
         self.search.textChanged.connect(self.refresh)
         self.status_filter = QComboBox()
-        for key, label in (("", "Todas"), ("pending", "Sin analizar"), ("queued", "En cola"),
+        for key, label in (("", "Todas las canciones"), ("pending", "Sin analizar"), ("queued", "En cola"),
                            ("ready", "Listas para cantar"), ("error", "Con errores")):
             self.status_filter.addItem(label, key)
         self.status_filter.setToolTip("Mostrar solo algunas canciones")
         self.status_filter.currentIndexChanged.connect(self.refresh)
-        tb.addWidget(self.status_filter)
-        tb.addWidget(self.search)
+        row.addWidget(self.search, 1)
+        row.addWidget(self.status_filter)
+        v.addLayout(row)
 
-    def _build_body(self) -> None:
-        splitter = QSplitter()
+        actions = QHBoxLayout()
+        self.btn_analyze = QPushButton("Analizar selección")
+        self.btn_analyze.setObjectName("primary")
+        self.btn_analyze.setToolTip(self.act_analyze.toolTip())
+        self.btn_analyze.clicked.connect(self.act_analyze.trigger)
+        self.btn_analyze_all = QPushButton("Analizar todo lo pendiente")
+        self.btn_analyze_all.setToolTip(self.act_analyze_all.toolTip())
+        self.btn_analyze_all.clicked.connect(self.act_analyze_all.trigger)
+        self.btn_more = QPushButton("Más acciones")
+        more = QMenu(self.btn_more)
+        for act in (self.act_analyze_next, None, self.act_separate, self.act_lyrics, self.act_cancel,
+                    None, self.act_delete):
+            more.addSeparator() if act is None else more.addAction(act)
+        self.btn_more.setMenu(more)
+        actions.addWidget(self.btn_analyze)
+        actions.addWidget(self.btn_analyze_all)
+        actions.addWidget(self.btn_more)
+        actions.addStretch(1)
+        v.addLayout(actions)
 
-        # Biblioteca
-        left = QWidget()
-        lv = QVBoxLayout(left)
-        lv.setContentsMargins(8, 8, 8, 8)
         self.empty_hint = QLabel(
-            "La biblioteca está vacía.\nPulsa “Carpetas de música…” para elegir dónde tienes tus canciones,\n"
-            "o arrastra aquí archivos MP3 o FLAC."
+            "Tu biblioteca está vacía.\n\nPulsa “Carpetas de música…” a la izquierda para elegir dónde "
+            "tienes tus canciones,\no arrastra aquí archivos MP3 o FLAC."
         )
         self.empty_hint.setAlignment(Qt.AlignCenter)
         self.empty_hint.setObjectName("hint")
         self.table = QTableWidget(0, len(self.COLS))
+        self.table.setObjectName("library")
         self.table.setHorizontalHeaderLabels(self.COLS)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(34)
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
         self.table.setSortingEnabled(True)
+        self.table.sortByColumn(1, Qt.AscendingOrder)
+        self.table.setWordWrap(False)
         hh = self.table.horizontalHeader()
+        hh.setHighlightSections(False)
+        hh.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         hh.setSectionResizeMode(0, QHeaderView.Stretch)
         hh.setSectionResizeMode(1, QHeaderView.Stretch)
-        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        for col in (2, 3, 4):
+            hh.setSectionResizeMode(col, QHeaderView.ResizeToContents)
         self.table.itemSelectionChanged.connect(self._on_selection)
-        self.table.doubleClicked.connect(lambda _i: self._play_selected())
+        self.table.doubleClicked.connect(lambda _i: self._open_song(play=True))
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._table_menu)
-        lv.addWidget(self.empty_hint)
-        lv.addWidget(self.table, 1)
-        self.queue_panel = QueuePanel(self.library, self.jobs)
-        lv.addWidget(self.queue_panel)
-        splitter.addWidget(left)
+        v.addWidget(self.empty_hint, 1)
+        v.addWidget(self.table, 1)
+        return page
 
-        # Detalle y reproductor
-        right = QWidget()
-        rv = QVBoxLayout(right)
-        rv.setContentsMargins(12, 8, 12, 8)
+    def _build_song_page(self) -> QWidget:
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(24, 20, 24, 12)
+        v.setSpacing(8)
         self.song_title = QLabel("Elige una canción")
         self.song_title.setObjectName("songTitle")
         self.song_title.setWordWrap(True)
         self.song_status = QLabel("")
+        self.song_status.setObjectName("muted")
         self.song_status.setWordWrap(True)
         self.job_bar = QProgressBar()
         self.job_bar.setRange(0, 1000)
         self.job_bar.setTextVisible(False)
+        self.job_bar.setFixedHeight(6)
         self.job_bar.hide()
         self.btn_separate = QPushButton("Separar pistas")
+        self.btn_separate.setObjectName("primary")
         self.btn_separate.clicked.connect(self.separate_selected)
-        rv.addWidget(self.song_title)
-        rv.addWidget(self.song_status)
-        rv.addWidget(self.job_bar)
-        rv.addWidget(self.btn_separate, 0, Qt.AlignLeft)
+        v.addWidget(self.song_title)
+        v.addWidget(self.song_status)
+        v.addWidget(self.job_bar)
+        v.addWidget(self.btn_separate, 0, Qt.AlignLeft)
 
         mixer = QHBoxLayout()
+        mixer.addStretch(1)
         self.strips: dict[str, StemStrip] = {}
         for name in config.STEM_NAMES:
             strip = StemStrip(name, self.player, self._save_volumes)
+            strip.setObjectName("strip")
             self.strips[name] = strip
             mixer.addWidget(strip)
+        mixer.addStretch(1)
         self.mixer_box = QWidget()
         self.mixer_box.setLayout(mixer)
 
@@ -363,37 +463,106 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self.lyrics_panel, "Letra")
         self.tabs.addTab(self.mixer_box, "Mezclador")
-        rv.addWidget(self.tabs, 1)
+        v.addWidget(self.tabs, 1)
+        return page
 
-        transport = QHBoxLayout()
+    def _build_player_bar(self) -> QWidget:
+        bar = QFrame()
+        bar.setObjectName("playerBar")
+        bar.setFixedHeight(76)
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(16, 8, 16, 8)
+        h.setSpacing(14)
+
+        info = QVBoxLayout()
+        info.setSpacing(0)
+        self.np_title = QLabel("Nada sonando")
+        self.np_title.setObjectName("npTitle")
+        self.np_artist = QLabel("Elige una canción de la biblioteca")
+        self.np_artist.setObjectName("muted")
+        for lab in (self.np_title, self.np_artist):
+            lab.setMinimumWidth(80)
+            lab.setMaximumWidth(260)
+        info.addStretch(1)
+        info.addWidget(self.np_title)
+        info.addWidget(self.np_artist)
+        info.addStretch(1)
+        h.addLayout(info)
+
         self.btn_play = QPushButton("Reproducir")
+        self.btn_play.setObjectName("playButton")
         self.btn_play.setShortcut(Qt.Key_Space)
+        self.btn_play.setToolTip("Reproducir o pausar (barra espaciadora)")
         self.btn_play.clicked.connect(self._toggle_play)
+        h.addWidget(self.btn_play)
+
         self.pos_slider = QSlider(Qt.Horizontal)
         self.pos_slider.setRange(0, 1000)
         self.pos_slider.sliderReleased.connect(self._seek)
         self.time_label = QLabel("0:00 / 0:00")
-        transport.addWidget(self.btn_play)
-        transport.addWidget(self.pos_slider, 1)
-        transport.addWidget(self.time_label)
-        rv.addLayout(transport)
+        self.time_label.setObjectName("muted")
+        h.addWidget(self.pos_slider, 1)
+        h.addWidget(self.time_label)
 
-        out_row = QHBoxLayout()
-        out_row.addWidget(QLabel("Salida de audio"))
-        self.out_combo = QComboBox()
-        self.out_combo.addItem("Predeterminada de Windows", "")
-        for dev in output_devices():
-            self.out_combo.addItem(dev.label, dev.label)
-        idx = self.out_combo.findData(self.settings.output_device)
-        self.out_combo.setCurrentIndex(max(0, idx))
-        self.out_combo.currentIndexChanged.connect(self._device_changed)
-        out_row.addWidget(self.out_combo, 1)
-        rv.addLayout(out_row)
+        voice = QLabel("Voz guía")
+        voice.setObjectName("muted")
+        self.voice_slider = QSlider(Qt.Horizontal)
+        self.voice_slider.setRange(0, 150)
+        self.voice_slider.setFixedWidth(110)
+        self.voice_slider.setValue(self.strips["vocals"].slider.value())
+        self.voice_slider.setToolTip("Volumen de la voz principal (como en el mezclador)")
+        self.voice_slider.valueChanged.connect(lambda val: self.strips["vocals"].slider.setValue(val))
+        self.strips["vocals"].slider.valueChanged.connect(self._sync_voice_slider)
+        self.btn_mixer = QPushButton("Mezclador")
+        self.btn_mixer.setToolTip("Volumen, silencio y solo de cada pista")
+        self.btn_mixer.clicked.connect(lambda: (self.show_page(1), self.tabs.setCurrentWidget(self.mixer_box)))
+        h.addWidget(voice)
+        h.addWidget(self.voice_slider)
+        h.addWidget(self.btn_mixer)
+        return bar
 
-        splitter.addWidget(right)
-        splitter.setSizes([700, 500])
-        self.setCentralWidget(splitter)
+    def _sync_voice_slider(self, value: int) -> None:
+        self.voice_slider.blockSignals(True)
+        self.voice_slider.setValue(value)
+        self.voice_slider.blockSignals(False)
+
+    def _build_body(self) -> None:
+        root = QWidget()
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        main = QHBoxLayout()
+        main.setSpacing(0)
+        main.addWidget(self._build_sidebar())
+
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self._build_library_page())
+        self.pages.addWidget(self._build_song_page())
+        main.addWidget(self.pages, 1)
+
+        queue_box = QFrame()
+        queue_box.setObjectName("queueBox")
+        queue_box.setFixedWidth(300)
+        qv = QVBoxLayout(queue_box)
+        qv.setContentsMargins(14, 16, 14, 12)
+        self.queue_panel = QueuePanel(self.library, self.jobs)
+        qv.addWidget(self.queue_panel)
+        main.addWidget(queue_box)
+
+        outer.addLayout(main, 1)
+        outer.addWidget(self._build_player_bar())
+        self.setCentralWidget(root)
+        self.show_page(0)
         self._update_detail()
+
+    def show_page(self, index: int) -> None:
+        self.pages.setCurrentIndex(index)
+        self.nav_group.button(index).setChecked(True)
+
+    def _open_song(self, play: bool = False) -> None:
+        self.show_page(1)
+        if play:
+            self._play_selected()
 
     # ---- biblioteca ------------------------------------------------------
     def refresh(self) -> None:
@@ -409,19 +578,38 @@ class MainWindow(QMainWindow):
                 item.setData(Qt.UserRole, song.id)
                 if col == 2:
                     item.setData(Qt.UserRole + 1, song.duration)
+                color = self._state_color(song, col)
+                if color:
+                    item.setForeground(QColor(color))
                 if col == 3 and song.status == lib.ERROR:
                     item.setToolTip(song.error)
                 if col == 4 and song.lyrics_error:
                     item.setToolTip(song.lyrics_error)
                 self.table.setItem(row, col, item)
         self.table.setSortingEnabled(True)
-        has_any = bool(songs) or bool(self.search.text()) or bool(self.status_filter.currentData())
+        filtering = bool(self.search.text()) or bool(self.status_filter.currentData())
+        total = self.library.count()
+        self.count_label.setText(f"{len(songs)} de {total} canciones" if filtering else
+                                 f"{total} canción" if total == 1 else f"{total} canciones")
+        has_any = bool(songs) or filtering
         self.empty_hint.setVisible(not has_any)
         self.table.setVisible(has_any)
         for row in range(self.table.rowCount()):
             if self.table.item(row, 0).data(Qt.UserRole) in selected:
                 self.table.selectRow(row)
         self._update_detail()
+
+    @staticmethod
+    def _state_color(song: lib.Song, col: int) -> str:
+        """Colores de estado como en las apps de karaoke: verde listo, rosa en marcha, rojo error."""
+        if col == 3:
+            return {lib.SEPARATED: "#5fd38d", lib.QUEUED: "#e85fb6", lib.SEPARATING: "#ff9ad5",
+                    lib.ERROR: "#ff6b6b"}.get(song.status, "#8b9098")
+        if col == 4:
+            return {lib.LYR_SYNCED: "#5fd38d", lib.LYR_QUEUED: "#e85fb6", lib.LYR_WORKING: "#ff9ad5",
+                    lib.LYR_ERROR: "#ff6b6b", lib.LYR_MISSING: "#f0b35a", lib.LYR_TEXT: "#d7c46a"}.get(
+                song.lyrics_status, "#8b9098")
+        return ""
 
     def _passes_filter(self, song: lib.Song) -> bool:
         key = self.status_filter.currentData()
@@ -619,8 +807,11 @@ class MainWindow(QMainWindow):
         if result == 2:
             self.offer_engine_install()
         elif result:
+            old_device = self.settings.output_device
             dlg.apply()
             self._update_engine_status()
+            if self.settings.output_device != old_device:
+                self._device_changed()
 
     # ---- actualizaciones --------------------------------------------------
     def check_updates(self, manual: bool = False) -> None:
@@ -657,9 +848,12 @@ class MainWindow(QMainWindow):
 
     def _update_engine_status(self) -> None:
         if engine_installed():
-            self.statusBar().showMessage(f"Separación: {device_description(self.settings.device)}")
+            text = device_description(self.settings.device)
+            self.engine_label.setText(f"Motor de IA listo\n{text}")
         else:
-            self.statusBar().showMessage("Falta el motor de IA: ve a Ajustes > Descargar motor de IA")
+            text = "Falta el motor de IA: ve a Ajustes > Descargar motor de IA"
+            self.engine_label.setText("Falta el motor de IA\n(Ajustes > Descargar)")
+        self.engine_label.setToolTip(text)
 
     # ---- detalle y reproductor ------------------------------------------
     def _on_selection(self) -> None:
@@ -677,6 +871,7 @@ class MainWindow(QMainWindow):
         song = self.current_song = (self.library.get(self.current_song.id) if self.current_song else None)
         self.lyrics_panel.set_song(song, busy=bool(song and song.lyrics_status in (lib.LYR_QUEUED,
                                                                                   lib.LYR_WORKING)))
+        self._update_now_playing(song)
         if song is None:
             self.song_title.setText("Elige una canción")
             self.song_status.setText("Selecciona canciones y pulsa “Analizar” para separar las pistas y sincronizar la letra.")
@@ -712,6 +907,22 @@ class MainWindow(QMainWindow):
         self.mixer_box.setEnabled(separated)
         self.btn_play.setEnabled(True)
 
+    def _update_now_playing(self, song) -> None:
+        if song is None:
+            self.np_title.setText("Nada sonando")
+            self.np_artist.setText("Elige una canción de la biblioteca")
+            self.voice_slider.setEnabled(False)
+            return
+        fm = self.np_title.fontMetrics()
+        self.np_title.setText(fm.elidedText(song.title, Qt.ElideRight, 250))
+        self.np_title.setToolTip(song.display_name)
+        self.np_artist.setText(self.np_artist.fontMetrics().elidedText(
+            song.artist or "Artista desconocido", Qt.ElideRight, 250))
+        separated = song.has_stems()
+        self.voice_slider.setEnabled(separated)
+        self.btn_mixer.setEnabled(separated)
+        self._sync_voice_slider(self.strips["vocals"].slider.value())
+
     def _load_current(self) -> bool:
         song = self.current_song
         if song is None:
@@ -743,7 +954,7 @@ class MainWindow(QMainWindow):
             self.player.toggle()
         except Exception as exc:
             QMessageBox.warning(self, "No se pudo abrir la salida de audio",
-                                f"{exc}\n\nPrueba otra salida de audio en la lista.")
+                                f"{exc}\n\nPrueba otra salida de audio en Ajustes.")
         self.btn_play.setText("Pausa" if self.player.playing else "Reproducir")
 
     def _seek(self) -> None:
@@ -751,9 +962,7 @@ class MainWindow(QMainWindow):
             self.player.seek(self.pos_slider.value() / 1000 * self.player.duration)
 
     def _device_changed(self) -> None:
-        label = self.out_combo.currentData()
-        self.settings.output_device = label
-        self.settings.save()
+        label = self.settings.output_device
         try:
             self.player.set_device(label)
         except Exception as exc:
