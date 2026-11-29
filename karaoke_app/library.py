@@ -85,6 +85,8 @@ MIGRATIONS = {
     "video_offset": "REAL NOT NULL DEFAULT 0",
     "key_shift": "INTEGER NOT NULL DEFAULT 0",
     "tempo": "REAL NOT NULL DEFAULT 1",
+    # 0.10: sonoridad integrada (LUFS) para igualar el volumen; 0 = aún sin medir
+    "loudness": "REAL NOT NULL DEFAULT 0",
 }
 
 
@@ -114,6 +116,7 @@ class Song:
     video_offset: float = 0.0   # segundos que se adelanta (+) o retrasa (−) el vídeo
     key_shift: int = 0          # semitonos guardados para esta canción
     tempo: float = 1.0          # velocidad guardada para esta canción
+    loudness: float = 0.0       # LUFS de la canción (0 = sin medir)
 
     @property
     def folder_path(self) -> Path:

@@ -71,6 +71,7 @@ def _player(seconds=1.0):
     n = int(seconds * SR)
     p.tracks = {"vocals": np.full((n, 2), 0.1, np.float32), "drums": np.full((n, 2), 0.2, np.float32)}
     p.length, p.samplerate = n, SR
+    p.limiter_on = False  # estas pruebas miran la mezcla muestra a muestra (el limitador la retrasa 2 ms)
     return p
 
 
@@ -120,7 +121,7 @@ def test_two_mics_on_different_channels():
 
     p = _player()
     p.mic_enabled = True
-    p.set_mic_params(FxParams.from_dict(FX_PRESETS["Sin efectos"]))
+    p.set_mic_params(FxParams.from_dict(dict(FX_PRESETS["Sin efectos"], limit_on=False)))
     p.set_mics([0, 2], [1.0, 0.5])
     for m in p.mics:
         m.chain = MicChain(SR, p.mic_params)

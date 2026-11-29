@@ -15,7 +15,7 @@ import numpy as np
 os.environ.setdefault("SD_ENABLE_ASIO", "1")  # debe ir antes de importar sounddevice
 
 from .audio_io import load_audio, to_stereo  # noqa: E402
-from .mic_fx import FxParams, MicChain  # noqa: E402
+from .mic_fx import FxParams, Limiter, MicChain  # noqa: E402
 from .pitch import MicAnalyzer  # noqa: E402
 
 try:
@@ -131,7 +131,13 @@ class MultitrackPlayer:
         self.gains: dict[str, float] = {}
         self.mutes: dict[str, bool] = {}
         self.solos: dict[str, bool] = {}
-        self.master = 1.0
+        self.master = 1.0            # volumen de la música (el micro se suma después)
+        self.norm_gain = 1.0         # igualar el volumen de la canción (LUFS); 1 = sin tocar
+        self.limiter_on = True       # limitador de la salida general (en lugar de recortar)
+        self._pa_limiter: Limiter | None = None
+        self._iem_limiter: Limiter | None = None
+        self.out_limit_db = 0.0      # cuánto está reduciendo ahora el limitador de la sala
+        self.out_level = 0.0         # pico de lo que sale por la sala (música + micros)
         self.samplerate = 44100
         self.length = 0
         self.position = 0
@@ -173,9 +179,11 @@ class MultitrackPlayer:
         """Retraso entre lo que se mezcla y lo que sale por el altavoz (segundos)."""
         try:
             lat = self._stream.latency if self._stream is not None else 0.0
-            return float(lat[1] if isinstance(lat, (tuple, list)) else lat)
+            lat = float(lat[1] if isinstance(lat, (tuple, list)) else lat)
         except Exception:
             return 0.0
+        lim = self._pa_limiter
+        return lat + (lim.latency / lim.sr if lim is not None and self.limiter_on else 0.0)
 
     @property
     def input_latency(self) -> float:
@@ -372,6 +380,17 @@ class MultitrackPlayer:
     def set_master(self, gain: float) -> None:
         self.master = max(0.0, float(gain))
 
+    def set_norm_gain(self, gain: float) -> None:
+        self.norm_gain = max(0.0, float(gain))
+
+    # ---- volumen del micro (todos a la vez) -------------------------------------
+    @property
+    def mic_volume(self) -> float:
+        return float(self.mic_params.volume)
+
+    def set_mic_volume(self, volume: float) -> None:
+        self.mic_params.volume = max(0.0, min(2.0, float(volume)))
+
     def set_device(self, label: str) -> None:
         self.device_label = label
         self.restart()
@@ -536,6 +555,11 @@ class MultitrackPlayer:
                 self._iem_stream = None
                 self.iem_error = f"No se pudo abrir la salida de los cascos: {exc}"
 
+    def close_audio(self) -> None:
+        """Suelta la tarjeta (para la prueba de latencia). `ensure_monitor` o `play` la vuelven a abrir."""
+        self.playing = False
+        self._close_stream()
+
     def _close_stream(self) -> None:
         for attr in ("_stream", "_in_stream", "_iem_stream"):
             stream = getattr(self, attr)
@@ -577,13 +601,12 @@ class MultitrackPlayer:
                         pa[:n] += chunk
                     if iem is not None and r in ("both", "iem"):
                         iem[:n] += chunk
-                    levels[name] = float(np.abs(chunk).max()) * self.master
+                    levels[name] = float(np.abs(chunk).max()) * self.master * self.norm_gain
                 else:
                     levels[name] = 0.0
-            pa *= self.master
-            np.clip(pa, -1.0, 1.0, out=pa)
+            pa *= self.master * self.norm_gain
             if iem is not None:
-                iem *= self.master * self.iem_volume
+                iem *= self.master * self.norm_gain * self.iem_volume
         self.levels = levels
         self.master_level = float(np.abs(pa).max()) if n else 0.0
         return pa, iem
@@ -625,11 +648,23 @@ class MultitrackPlayer:
                 if m.analyzer is not None:
                     m.analyzer.rate = self.tempo
                     m.analyzer.push(mono, t)
-        np.clip(pa, -1.0, 1.0, out=pa)
+        pa = self._limit(pa, "_pa_limiter")
+        self.out_limit_db = self._pa_limiter.reduction_db if self._pa_limiter is not None else 0.0
+        self.out_level = float(np.abs(pa).max()) if len(pa) else 0.0
         if iem is not None:
-            np.clip(iem, -1.0, 1.0, out=iem)
+            iem = self._limit(iem, "_iem_limiter")
             self.iem_level = float(np.abs(iem).max())
         return pa, iem
+
+    def _limit(self, block: np.ndarray, attr: str) -> np.ndarray:
+        """Limitador de la salida (techo −1 dBFS): subir el micro o la música ya no distorsiona."""
+        if not self.limiter_on:
+            return np.clip(block, -1.0, 1.0)
+        lim = getattr(self, attr)
+        if lim is None or lim.sr != int(self.samplerate):
+            lim = Limiter(int(self.samplerate), 2)
+            setattr(self, attr, lim)
+        return lim.process(block).astype(np.float32)
 
     def _write(self, outdata, pa: np.ndarray, iem: np.ndarray | None) -> None:
         if outdata.shape[1] == 2 and not self._iem_same:
