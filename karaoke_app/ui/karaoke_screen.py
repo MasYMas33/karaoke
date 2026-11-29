@@ -4,7 +4,8 @@ Es una ventana aparte para poder llevarla a la tele o a un segundo monitor y pon
 completa, mientras la ventana principal sigue en el portátil. Se maneja con el teclado:
 
     Espacio  pausa / sigue           G      voz guía sí / no
-    + / −    volumen de la voz guía  ↑ / ↓  volumen general
+    + / −    volumen de la voz guía  ↑ / ↓  volumen de la música (también Mayús ↑ / ↓)
+    Re Pág / Av Pág  volumen del micro  rueda del ratón: micro (con Mayús: música)
     ← / →    5 s atrás / adelante    Inicio volver al principio
     M        mezclador               N      siguiente turno
     T        guía de tono sí / no    E      siguiente efecto del micro
@@ -50,6 +51,7 @@ from ..pitch import note_name
 from ..scoring import fold
 from .. import transform
 from ..video import VideoBackground
+from .meters import AMBER_TOP, GREEN_TOP, MeterState, db_frac, zone_color
 from .mixer import MixerPanel
 
 ACCENT = QColor(255, 110, 199)       # parte ya cantada
@@ -59,8 +61,9 @@ TEXT_NEXT = QColor(255, 255, 255, 165)
 MUTED = QColor(190, 180, 200)
 SHADOW = QColor(0, 0, 0, 170)
 NEXT_TURN_DELAY = 10.0  # segundos entre una canción y el siguiente turno
-HINTS = ("Espacio pausa · G voz guía · ←/→ 5 s · M mezclador · N siguiente turno · T guía de tono · "
-         "Ctrl+↑/↓ tono · Ctrl+←/→ velocidad · V vídeo · F11 pantalla completa · clic derecho: todo")
+HINTS = ("Espacio pausa · Re Pág/Av Pág micro · ↑/↓ música · G voz guía · ←/→ 5 s · M mezclador · "
+         "N siguiente turno · T guía de tono · Ctrl+↑/↓ tono · F11 pantalla completa · clic derecho: todo")
+VOLUME_OSD_S = 2.0   # lo que se ve el indicador grande de volumen
 HIT = QColor(110, 235, 150)          # tono acertado (micro 1)
 MIC_COLORS = [HIT, QColor(90, 200, 255), QColor(255, 175, 80), QColor(200, 150, 255)]  # un color por micro
 MISS = QColor(255, 255, 255, 200)    # tono fuera
@@ -120,6 +123,12 @@ class KaraokeCanvas(QWidget):
         self.tone_text = ""        # «Tono +2 · Velocidad 90 %» si no es el original
         self.tone_status = ""      # «Preparando…» mientras se procesa
         self._glow = 0.0
+        # Volumen del micro y de la música (indicador grande al cambiarlos) y medidor pequeño del micro
+        self.mic_volume = 1.0
+        self.music_volume = 1.0
+        self.volume_until = 0.0
+        self.volume_focus = "mic"  # cuál se acaba de tocar (se resalta)
+        self.mic_meter = MeterState()
 
     # ---- utilidades de dibujo ---------------------------------------------
     def _text(self, p: QPainter, rect: QRectF, text: str, font: QFont, color: QColor,
@@ -230,15 +239,77 @@ class KaraokeCanvas(QWidget):
             if not self.finished:
                 self._paint_score(p, w, h)
             self._paint_next_badge(p, w, h)
-            if self.paused and not self.finished:
+            if self.paused and not self.finished and time.monotonic() >= self.volume_until:
                 self._pill(p, QPointF(w / 2, h * 0.2), "En pausa · pulsa Espacio", _font(h * 0.03),
                            QColor(0, 0, 0, 150), TEXT)
-        if self.osd and time.monotonic() < self.osd_until:
+        if self.mic_on:
+            self._paint_mini_meter(p, w, h)
+        if time.monotonic() < self.volume_until:
+            self._paint_volumes(p, w, h)
+        elif self.osd and time.monotonic() < self.osd_until:
             self._pill(p, QPointF(w / 2, h * 0.12), self.osd, _font(h * 0.032), QColor(200, 70, 160, 220), TEXT)
         if self.show_hints:
             self._text(p, QRectF(12, h - h * 0.06, w - 24, h * 0.05), HINTS, _font(max(11, h * 0.019), False),
                        QColor(255, 255, 255, 140), shadow=False)
         p.end()
+
+    # ---- volumen y medidor del micro -----------------------------------------
+    def _paint_volumes(self, p: QPainter, w: float, h: float) -> None:
+        """«Micro 85 % · Música 70 %» en grande, con una barra para cada uno."""
+        pw, ph = min(w * 0.62, h * 1.25), h * 0.2
+        box = QRectF((w - pw) / 2, h * 0.06, pw, ph)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(15, 10, 30, 235))
+        p.drawRoundedRect(box, ph * 0.12, ph * 0.12)
+        items = (("mic", "🎤 Micro", self.mic_volume, 2.0, HIT), ("music", "♪ Música", self.music_volume, 1.5, ACCENT))
+        half = box.width() / 2
+        for i, (key, label, value, top, color) in enumerate(items):
+            col = QRectF(box.x() + i * half + half * 0.08, box.y() + ph * 0.1, half * 0.84, ph * 0.8)
+            strong = key == self.volume_focus
+            self._text(p, QRectF(col.x(), col.y(), col.width(), col.height() * 0.32), label,
+                       _font(ph * 0.17, False), TEXT if strong else MUTED, shadow=False)
+            self._text(p, QRectF(col.x(), col.y() + col.height() * 0.28, col.width(), col.height() * 0.45),
+                       f"{int(round(value * 100))} %", _font(ph * (0.3 if strong else 0.24)),
+                       TEXT if strong else MUTED, shadow=False)
+            bar = QRectF(col.x(), col.y() + col.height() * 0.8, col.width(), col.height() * 0.11)
+            p.setBrush(QColor(255, 255, 255, 40))
+            p.drawRoundedRect(bar, bar.height() / 2, bar.height() / 2)
+            frac = max(0.0, min(1.0, value / top))
+            c = QColor(color)
+            if not strong:
+                c.setAlpha(150)
+            p.setBrush(c)
+            p.drawRoundedRect(QRectF(bar.x(), bar.y(), bar.width() * frac, bar.height()), bar.height() / 2,
+                              bar.height() / 2)
+            # marca del 100 %
+            x100 = bar.x() + bar.width() * (1.0 / top)
+            p.setBrush(QColor(255, 255, 255, 160))
+            p.drawRect(QRectF(x100 - 1, bar.y() - bar.height() * 0.4, 2, bar.height() * 1.8))
+
+    def _paint_mini_meter(self, p: QPainter, w: float, h: float) -> None:
+        """Medidor pequeño del micro en la esquina; se pone rojo y dice SATURA si te pasas."""
+        st = self.mic_meter
+        mw, mh = max(90.0, w * 0.11), max(8.0, h * 0.012)
+        x, y = w - mw - w * 0.02, h - h * 0.085
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 120))
+        p.drawRoundedRect(QRectF(x - 8, y - mh * 2.2, mw + 16, mh * 3.6), 6, 6)
+        f = _font(max(10, h * 0.016))
+        clip = st.clipping
+        self._text(p, QRectF(x, y - mh * 2.1, mw, mh * 1.8), "SATURA" if clip else "🎤",
+                   f, QColor(255, 80, 80) if clip else MUTED, Qt.AlignLeft | Qt.AlignVCenter, shadow=False)
+        self._text(p, QRectF(x, y - mh * 2.1, mw, mh * 1.8), f"{int(round(self.mic_volume * 100))} %",
+                   f, MUTED, Qt.AlignRight | Qt.AlignVCenter, shadow=False)
+        bar = QRectF(x, y, mw, mh)
+        p.setBrush(QColor(255, 255, 255, 40))
+        p.drawRoundedRect(bar, 3, 3)
+        lvl = db_frac(st.db)
+        if lvl > 0:
+            p.setBrush(QColor(255, 70, 70) if clip else zone_color(st.db))
+            p.drawRoundedRect(QRectF(x, y, mw * lvl, mh), 3, 3)
+        for mark in (GREEN_TOP, AMBER_TOP):
+            p.setBrush(QColor(255, 255, 255, 90))
+            p.drawRect(QRectF(x + mw * db_frac(mark) - 0.5, y, 1, mh))
 
     # ---- guía de tono y puntuación -------------------------------------------
     def _paint_guide(self, p: QPainter, w: float, h: float) -> None:
@@ -754,6 +825,12 @@ class KaraokeWindow(QWidget):
             ses.update()
         c.session = ses
         c.mic_on = player.mic_enabled
+        c.music_volume = player.master
+        c.mic_volume = player.mic_volume
+        if player.mic_enabled and player.mics and player.mics[0].chain is not None:
+            ch = player.mics[0].chain
+            level = max((m.chain.level for m in player.mics if m.chain is not None), default=0.0)
+            c.mic_meter.update(level, ch.raw_level, ch.gate_open)
         c.show_guide = bool(host.settings.pitch_guide)
         # Al acabar la canción: cuenta atrás y siguiente turno
         if c.finished and nxt is not None:
@@ -811,6 +888,10 @@ class KaraokeWindow(QWidget):
             ("Voz guía sí / no", "G", self.toggle_guide),
             ("Mezclador", "M", self.toggle_mixer),
             ("Micrófono sí / no", "Ctrl+M", self.toggle_mic),
+            ("Subir el micro", "Re Pág", lambda: self.change_mic(+0.05)),
+            ("Bajar el micro", "Av Pág", lambda: self.change_mic(-0.05)),
+            ("Subir la música", "↑", lambda: self.change_master(+0.05)),
+            ("Bajar la música", "↓", lambda: self.change_master(-0.05)),
             ("Siguiente efecto del micrófono", "E", self.next_effect),
             ("Guía de tono sí / no", "T", self.toggle_pitch_guide),
             ("Siguiente turno", "N", self.next_turn),
@@ -881,6 +962,10 @@ class KaraokeWindow(QWidget):
             self.nudge_video(+0.1)
         elif key == Qt.Key_BracketLeft:
             self.nudge_video(-0.1)
+        elif key == Qt.Key_PageUp:
+            self.change_mic(+0.05)
+        elif key == Qt.Key_PageDown:
+            self.change_mic(-0.05)
         elif key == Qt.Key_Up:
             self.change_master(+0.05)
         elif key == Qt.Key_Down:
@@ -950,10 +1035,38 @@ class KaraokeWindow(QWidget):
         self.show_osd(f"Voz guía al {int(round(gain * 100))} %")
 
     def change_master(self, delta: float) -> None:
-        p = self.host.player
-        p.set_master(max(0.0, min(1.5, round(p.master + delta, 2))))
-        self.host.mixer_changed(None)
-        self.show_osd(f"Volumen general al {int(round(p.master * 100))} %")
+        """Volumen de la música (los micros no cambian)."""
+        self.host.change_music_volume(delta)
+        self._show_volumes("music")
+
+    def change_mic(self, delta: float) -> None:
+        """Volumen de los micros (no hace falta que estén encendidos para dejarlo preparado)."""
+        self.host.change_mic_volume(delta)
+        self._show_volumes("mic")
+
+    def _show_volumes(self, focus: str) -> None:
+        c = self.canvas
+        c.music_volume = self.host.player.master
+        c.mic_volume = self.host.player.mic_volume
+        c.volume_focus = focus
+        c.volume_until = time.monotonic() + VOLUME_OSD_S
+        c.osd_until = 0.0
+        c.update()
+
+    def wheelEvent(self, event):
+        """Rueda: volumen del micro; con Mayús (o rueda horizontal), el de la música."""
+        d = event.angleDelta()
+        steps = (d.y() or d.x()) / 120.0
+        if not steps:
+            return
+        music = bool(event.modifiers() & Qt.ShiftModifier) or (d.x() and not d.y())
+        delta = round(0.05 * steps, 2)
+        if music:
+            self.change_master(delta)
+        else:
+            self.change_mic(delta)
+        self._last_mouse = time.monotonic()
+        event.accept()
 
     def change_text_size(self, delta: float) -> None:
         s = max(0.6, min(1.8, round(self.canvas.text_scale + delta, 2)))

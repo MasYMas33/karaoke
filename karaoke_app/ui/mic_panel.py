@@ -1,4 +1,5 @@
-"""Página «Micrófono»: activar el micro, elegir la entrada, efectos con presets y puntuación."""
+"""Página «Micrófono»: activar el micro, elegir la entrada, ganancia y medidor, asistente de ajuste,
+prueba de latencia, efectos con presets y puntuación."""
 from __future__ import annotations
 
 import math
@@ -7,6 +8,8 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -24,11 +27,37 @@ from PySide6.QtWidgets import (
 )
 
 from .. import config
-from ..mic_fx import FX_PRESETS, SCALE_LABELS, FxParams, preset_params
+from ..mic_fx import (
+    FX_PRESETS,
+    SCALE_LABELS,
+    SCARLETT_SM57,
+    TRIM_RANGE,
+    FxParams,
+    apply_preset,
+    preset_params,
+    same_effects,
+    suggest_mic,
+)
 from ..pitch import NOTE_NAMES, note_name
-from ..player import MAX_MICS, ROUTE_LABELS, MultitrackPlayer, input_devices
+from ..player import MAX_MICS, ROUTE_LABELS, MultitrackPlayer, input_devices, output_devices
 from ..scoring import DIFFICULTY_LABELS
-from .mixer import _level_to_meter
+from .meters import DbMeter
+
+SCARLETT_TIPS = (
+    "En la Scarlett Solo:\n"
+    "• 48V apagado (el SM57 no lo necesita) e INST apagado.\n"
+    "• AIR encendido: da algo de brillo a la voz.\n"
+    "• Direct Monitor apagado si usas los efectos de la app (si no, te oyes dos veces).\n"
+    "• Mando de ganancia: canta fuerte y súbelo hasta que el aro se ponga ámbar de vez en cuando, "
+    "nunca rojo. Con el SM57 suele ir casi al final, es normal.\n"
+    "• Canta a 2-5 cm del micro.\n\n"
+    "Después pulsa «Ajustar mi micro» para que la app fije la ganancia y la puerta."
+)
+
+
+def is_scarlett(label: str) -> bool:
+    low = (label or "").lower()
+    return "focusrite" in low or "scarlett" in low
 
 
 class ParamSlider(QWidget):
@@ -80,6 +109,9 @@ def _pct(v):
 
 # (campo, etiqueta, mínimo, máximo, paso, formato, ayuda)
 EFFECTS = [
+    ("hpf_on", "Filtro de graves", "Quita golpes, ruido al manipular el micro y el exceso de graves al cantar pegado", [
+        ("hpf_hz", "Corte", 40, 200, 5, lambda v: f"{v:.0f} Hz", "Por debajo de esta frecuencia se atenúa (12 dB/octava)"),
+    ]),
     ("gate_on", "Puerta de ruido", "Corta el micro cuando no cantas: quita ruido de fondo y respiraciones", [
         ("gate_db", "Umbral", -80, -20, 1, lambda v: f"{v:.0f} dB", "Por debajo de este nivel el micro se cierra"),
     ]),
@@ -134,15 +166,11 @@ class MicRow(QWidget):
         self.name.setToolTip("Nombre que sale en la pantalla de karaoke y en las puntuaciones")
         self.name.setMaximumWidth(170)
         self.gain = QSlider(Qt.Horizontal)
-        self.gain.setRange(0, 150)
+        self.gain.setRange(0, 200)
         self.gain.setValue(100)
         self.gain.setToolTip("Volumen de este micro")
         self.gain.setMaximumWidth(140)
-        self.meter = QProgressBar()
-        self.meter.setObjectName("meter")
-        self.meter.setRange(0, 100)
-        self.meter.setTextVisible(False)
-        self.meter.setFixedHeight(8)
+        self.meter = DbMeter(show_scale=index == 0)
         self.note = QLabel("—")
         self.note.setObjectName("stemTitle")
         self.note.setMinimumWidth(52)
@@ -173,6 +201,7 @@ class MicPanel(QWidget):
 
     mic_toggled = Signal(bool)
     settings_requested = Signal()
+    audio_changed = Signal()       # el perfil de la Scarlett cambió la tarjeta, el búfer o la frecuencia
 
     def __init__(self, player: MultitrackPlayer, settings: config.Settings, parent=None):
         super().__init__(parent)
@@ -236,27 +265,60 @@ class MicPanel(QWidget):
         self.btn_audio.clicked.connect(self.settings_requested)
         self.meter = self.rows[0].meter   # compatibilidad: el primer micro
         self.note = self.rows[0].note
-        self.volume = ParamSlider("Volumen", 0, 2, 0.01, _pct, "Volumen de todos los micros en la mezcla")
+        self.volume = ParamSlider("Volumen", 0, 2, 0.01, _pct, "Volumen de todos los micros en la mezcla "
+                                  "(en el karaoke: Re Pág / Av Pág o la rueda del ratón)")
         self.volume.changed.connect(self._params_changed)
+        self.trim = ParamSlider("Ganancia", TRIM_RANGE[0], TRIM_RANGE[1], 0.5, _db,
+                                "Ganancia de entrada, antes de todos los efectos. Con un micro dinámico como "
+                                "el SM57 suele hacer falta +10 a +18 dB. Al cantar fuerte, los picos del "
+                                "medidor deberían rondar −12 dB.")
+        self.trim.changed.connect(self._params_changed)
+        self.hint = QLabel("")
+        self.hint.setObjectName("warning")
+        self.hint.setStyleSheet("color: #ffb43c;")
+        self.hint.setWordWrap(True)
+        self.dyn = QLabel("")
+        self.dyn.setObjectName("muted")
+        self.dyn.setToolTip("Puerta: si el micro está abierto. Compresor y limitador: cuánto están bajando ahora")
+        self.btn_wizard = QPushButton("Ajustar mi micro…")
+        self.btn_wizard.setToolTip("Calla 3 s y canta 8 s: la app fija la ganancia de entrada y la puerta\n"
+                                   "y te dice si debes tocar el mando de la tarjeta")
+        self.btn_wizard.clicked.connect(self.run_wizard)
+        self.btn_latency = QPushButton("Probar latencia…")
+        self.btn_latency.setToolTip("Suena un pitido por la salida y se mide cuánto tarda en volver por el micro")
+        self.btn_latency.clicked.connect(self.run_latency_test)
+        self.btn_scarlett = QPushButton("Perfil Scarlett Solo + SM57")
+        self.btn_scarlett.setToolTip("ASIO, 48 kHz, búfer 128, canal 1, filtro de graves a 80 Hz, ganancia +12 dB\n"
+                                     "y efectos pensados para el SM57")
+        self.btn_scarlett.clicked.connect(self.apply_scarlett_profile)
 
         grid.addWidget(self.btn_on, 0, 0)
         grid.addWidget(self.monitor, 0, 1)
         grid.addWidget(self.btn_audio, 0, 3, Qt.AlignRight)
-        grid.addWidget(QLabel("Entrada"), 1, 0)
+        tools = QHBoxLayout()
+        tools.addWidget(self.btn_wizard)
+        tools.addWidget(self.btn_latency)
+        tools.addWidget(self.btn_scarlett)
+        tools.addStretch(1)
+        grid.addLayout(tools, 1, 0, 1, 4)
+        grid.addWidget(QLabel("Entrada"), 2, 0)
         row = QHBoxLayout()
         row.addWidget(self.input, 1)
         row.addWidget(self.count)
-        grid.addLayout(row, 1, 1, 1, 3)
+        grid.addLayout(row, 2, 1, 1, 3)
         rows_box = QVBoxLayout()
         rows_box.setSpacing(4)
         for r in self.rows:
             rows_box.addWidget(r)
-        grid.addLayout(rows_box, 2, 0, 1, 4)
-        grid.addWidget(self.volume, 3, 0, 1, 2)
+        grid.addLayout(rows_box, 3, 0, 1, 4)
+        grid.addWidget(self.dyn, 4, 0, 1, 4)
+        grid.addWidget(self.hint, 5, 0, 1, 4)
+        grid.addWidget(self.trim, 6, 0, 1, 2)
+        grid.addWidget(self.volume, 6, 2, 1, 2)
         route_row = QHBoxLayout()
         route_row.addWidget(QLabel("Se oyen en"))
         route_row.addWidget(self.mic_route, 1)
-        grid.addLayout(route_row, 3, 2, 1, 2)
+        grid.addLayout(route_row, 7, 2, 1, 2)
         grid.setColumnStretch(2, 1)
 
         # ---- presets ---------------------------------------------------------
@@ -309,6 +371,17 @@ class MicPanel(QWidget):
             v.addStretch(1)
             self.boxes[flag] = box
             fx_grid.addWidget(box, i // 2, i % 2)
+        cv_comp = self.boxes["comp_on"].layout()
+        self.makeup = QCheckBox("Compensar el volumen automáticamente")
+        self.makeup.setToolTip("Sube la voz lo que el compresor le quita, para que comprimir no la deje más baja")
+        self.makeup.toggled.connect(self._params_changed)
+        cv_comp.insertWidget(cv_comp.count() - 1, self.makeup)
+        self.limit = QCheckBox("Limitador final (techo −1 dB)")
+        self.limit.setToolTip("Nunca distorsiona aunque grites: baja los picos justo antes de que saturen,\n"
+                              "en lugar de recortarlos.\n"
+                              "La salida general (música y micros) lleva otro limitador.")
+        self.limit.toggled.connect(self._params_changed)
+        cv_comp.insertWidget(cv_comp.count() - 1, self.limit)
         # Auto-tune: tonalidad y escala
         tv = self.boxes["tune_on"].layout()
         self.tune_key = QComboBox()
@@ -461,6 +534,11 @@ class MicPanel(QWidget):
             s.set_value(float(getattr(p, field_)))
             s.setEnabled(True)
         self.volume.set_value(p.volume)
+        self.trim.set_value(p.trim_db)
+        for cb, value in ((self.makeup, p.comp_makeup), (self.limit, p.limit_on)):
+            cb.blockSignals(True)
+            cb.setChecked(bool(value))
+            cb.blockSignals(False)
         for combo, value in ((self.tune_key, p.tune_key), (self.tune_scale, p.tune_scale)):
             combo.blockSignals(True)
             combo.setCurrentIndex(max(0, combo.findData(value)))
@@ -472,6 +550,7 @@ class MicPanel(QWidget):
             on = self.toggles[flag].isChecked()
             for field_, *_ in params:
                 self.sliders[field_].setEnabled(on)
+        self.makeup.setEnabled(self.toggles["comp_on"].isChecked())
         tune = self.toggles["tune_on"].isChecked()
         self.tune_key.setEnabled(tune)
         self.tune_scale.setEnabled(tune)
@@ -483,6 +562,9 @@ class MicPanel(QWidget):
         for field_, s in self.sliders.items():
             setattr(p, field_, float(s.value()))
         p.volume = float(self.volume.value())
+        p.trim_db = float(self.trim.value())
+        p.comp_makeup = self.makeup.isChecked()
+        p.limit_on = self.limit.isChecked()
         p.tune_key = int(self.tune_key.currentData())
         p.tune_scale = str(self.tune_scale.currentData())
         self._enable_groups()
@@ -494,8 +576,7 @@ class MicPanel(QWidget):
         if custom:
             # Si ya no coincide con el preset elegido, se marca como cambiado
             base = preset_params(self.settings.mic_preset, self.settings.mic_presets)
-            same = base is not None and {k: v for k, v in base.to_dict().items() if k != "volume"} == \
-                {k: v for k, v in self.params.to_dict().items() if k != "volume"}
+            same = base is not None and same_effects(base, self.params)
             self.preset.setItemText(self.preset.currentIndex(),
                                     self.settings.mic_preset + ("" if same else " (cambiado)"))
         self._save_timer.start()
@@ -515,10 +596,10 @@ class MicPanel(QWidget):
         return list(FX_PRESETS) + list(self.settings.mic_presets)
 
     def choose_preset(self, name: str) -> None:
-        params = preset_params(name, self.settings.mic_presets)
+        # la ganancia, la puerta y el volumen son del micro, no del efecto: se conservan
+        params = apply_preset(self.params, name, self.settings.mic_presets)
         if params is None:
             return
-        params.volume = self.params.volume  # el volumen no cambia con el preset
         self.params = params
         self.settings.mic_preset = name
         self._refresh_presets()
@@ -588,14 +669,316 @@ class MicPanel(QWidget):
         self.key_label.setText(f"Tonalidad de la canción: {key.label}" if key is not None else
                                "Tonalidad de la canción: aún sin detectar (carga una canción separada)")
 
+    def set_volume(self, volume: float) -> None:
+        """Volumen de los micros desde fuera (teclas o rueda en la pantalla de karaoke)."""
+        self.params.volume = max(0.0, min(2.0, round(float(volume), 2)))
+        self.volume.set_value(self.params.volume)
+        self._apply()
+
     def tick(self) -> None:
         p = self.player
+        hint = ""
         for i, r in enumerate(self.rows):
             if not r.isVisible() and i > 0:
                 continue
             slot = p.mics[i] if i < len(p.mics) else None
             on = p.mic_enabled and slot is not None
-            r.meter.setValue(_level_to_meter(slot.level) if on else 0)
+            ch = slot.chain if on else None
+            if ch is not None:
+                r.meter.set_level(ch.level, ch.raw_level, ch.gate_open)
+                hint = hint or r.meter.state.advice()
+            else:
+                r.meter.set_level(0.0, active=False)
             an = slot.analyzer if on else None
             m = an.last_midi if an is not None else math.nan
             r.note.setText(note_name(m) if m == m else "—")
+        self.hint.setText(("⚠ " + hint) if hint else "")
+        ch = p.mics[0].chain if p.mic_enabled and p.mics else None
+        if ch is None:
+            self.dyn.setText("")
+        else:
+            parts = ["Puerta abierta" if ch.gate_open else "Puerta cerrada"]
+            if self.params.comp_on:
+                parts.append(f"Compresor −{ch.comp_gr_db:.0f} dB")
+            if self.params.limit_on and ch.limit_db >= 0.5:
+                parts.append(f"Limitador −{ch.limit_db:.0f} dB")
+            if p.out_limit_db >= 0.5:
+                parts.append(f"Salida limitada −{p.out_limit_db:.0f} dB")
+            self.dyn.setText(" · ".join(parts))
+        self.btn_scarlett.setVisible(is_scarlett(self.settings.input_device) or
+                                     is_scarlett(self.settings.output_device) or
+                                     any(is_scarlett(d.label) for d in self._devices_cache()))
+
+    def _devices_cache(self):
+        if not hasattr(self, "_dev_cache"):
+            try:
+                self._dev_cache = input_devices()
+            except Exception:
+                self._dev_cache = []
+        return self._dev_cache
+
+    # ---- asistente «Ajustar mi micro» ------------------------------------------------
+    def run_wizard(self) -> None:
+        if not self.player.mic_enabled:
+            self.mic_toggled.emit(True)
+        if not self.player.mic_enabled or not self.player.mics or self.player.mics[0].chain is None:
+            QMessageBox.warning(self, "Ajustar mi micro", "No se pudo activar el micrófono. " +
+                                (self.player.mic_error or "Revisa la entrada en Ajustes de audio."))
+            return
+        dlg = MicWizard(self.player, self)
+        if dlg.exec() == QDialog.Accepted and dlg.result_ is not None:
+            sug = dlg.result_
+            self.params.trim_db = sug.trim_db
+            self.params.gate_db = sug.gate_db
+            self.params.gate_on = True
+            self.sync_from_params()
+            self._apply(custom=True)
+
+    # ---- perfil Scarlett Solo + SM57 -------------------------------------------------
+    def apply_scarlett_profile(self) -> None:
+        from ..player import host_apis
+
+        st = self.settings
+        api = "ASIO" if "ASIO" in host_apis() else st.audio_api
+        ins = [d for d in input_devices(api) if is_scarlett(d.label)] or \
+            [d for d in input_devices() if is_scarlett(d.label)]
+        outs = [d for d in output_devices(api) if is_scarlett(d.label)] or \
+            [d for d in output_devices() if is_scarlett(d.label)]
+        changed = []
+        if ins:
+            st.audio_api = api if ins[0].hostapi == api else ""
+            st.input_device = ins[0].label
+            changed.append(f"Entrada: {ins[0].label}")
+        if outs:
+            st.output_device = outs[0].label
+            changed.append(f"Salida: {outs[0].label}")
+        st.audio_samplerate = 48000
+        st.audio_blocksize = 128
+        st.input_channel = 0
+        chans = list(st.mic_channels or [0, 1, 2, 3])
+        chans[0] = 0
+        st.mic_channels = chans
+        st.mic_count = 1
+        self.count.blockSignals(True)
+        self.count.setCurrentIndex(0)
+        self.count.blockSignals(False)
+        changed += ["48 kHz, búfer de 128 muestras", "Micro en el canal 1 (la entrada XLR)",
+                    "Filtro de graves a 80 Hz, ganancia de entrada +12 dB, efectos «Scarlett Solo + SM57»"]
+        params = apply_preset(self.params, SCARLETT_SM57)
+        params.trim_db, params.hpf_hz, params.gate_db = 12.0, 80.0, -50.0
+        self.params = params
+        st.mic_preset = SCARLETT_SM57
+        st.save()
+        self.refresh_devices()
+        self._refresh_presets()
+        self.sync_from_params()
+        self._apply()
+        self.player.set_mics([0], [st.mic_gains[0] if st.mic_gains else 1.0])
+        self.audio_changed.emit()
+        found = "" if ins else ("\n\nNo encuentro la Scarlett conectada: he puesto el resto de ajustes. "
+                                "Conéctala y elige «Focusrite USB ASIO» en Ajustes de audio.\n")
+        QMessageBox.information(self, "Perfil Scarlett Solo + SM57",
+                                "He puesto:\n• " + "\n• ".join(changed) + found + "\n\n" + SCARLETT_TIPS)
+
+    # ---- prueba de latencia ----------------------------------------------------------
+    def run_latency_test(self) -> None:
+        dlg = LatencyDialog(self.player, self.settings, self)
+        dlg.exec()
+        self.sync_state()
+
+
+class MicWizard(QDialog):
+    """Asistente: 3 s en silencio para medir el ruido y 8 s cantando fuerte para medir la voz."""
+
+    SILENCE_S = 3.0
+    SING_S = 8.0
+
+    def __init__(self, player: MultitrackPlayer, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Ajustar mi micro")
+        self.setMinimumWidth(520)
+        self.player = player
+        self.result_ = None
+        self._phase = "ready"
+        self._t0 = 0.0
+        self._noise = None
+        v = QVBoxLayout(self)
+        self.title = QLabel("Vamos a ajustar tu micro en 11 segundos")
+        self.title.setObjectName("songTitle")
+        self.text = QLabel("1. Pulsa Empezar y quédate en silencio 3 segundos (mide el ruido de la sala).\n"
+                           "2. Después canta la parte más fuerte de una canción durante 8 segundos,\n"
+                           "    a 2-5 cm del micro, como cantarías en la fiesta.")
+        self.text.setWordWrap(True)
+        self.meter = DbMeter()
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1000)
+        self.progress.setTextVisible(False)
+        self.buttons = QDialogButtonBox()
+        self.btn_start = self.buttons.addButton("Empezar", QDialogButtonBox.ActionRole)
+        self.btn_apply = self.buttons.addButton("Aplicar", QDialogButtonBox.AcceptRole)
+        self.buttons.addButton("Cancelar", QDialogButtonBox.RejectRole)
+        self.btn_apply.setEnabled(False)
+        self.btn_start.clicked.connect(self._start)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        for w in (self.title, self.text, self.meter, self.progress, self.buttons):
+            v.addWidget(w)
+        self.timer = QTimer(self)
+        self.timer.setInterval(30)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start()
+
+    def _chain(self):
+        mics = self.player.mics
+        return mics[0].chain if mics else None
+
+    def _start(self) -> None:
+        import time
+
+        ch = self._chain()
+        if ch is None:
+            return
+        ch.take_stats()
+        self._phase, self._t0 = "silence", time.monotonic()
+        self.btn_start.setEnabled(False)
+        self.btn_apply.setEnabled(False)
+        self.title.setText("Silencio… (3 s)")
+        self.text.setText("No hables ni toques el micro: estoy midiendo el ruido de fondo.")
+
+    def _tick(self) -> None:
+        import time
+
+        ch = self._chain()
+        if ch is not None:
+            # el medidor muestra la entrada tal cual llega (sin la ganancia de la app)
+            self.meter.set_level(ch.raw_level, ch.raw_level, True)
+        if self._phase not in ("silence", "sing") or ch is None:
+            return
+        el = time.monotonic() - self._t0
+        if self._phase == "silence":
+            self.progress.setValue(int(min(1.0, el / (self.SILENCE_S + self.SING_S)) * 1000))
+            if el >= self.SILENCE_S:
+                self._noise = ch.take_stats()
+                self._phase, self._t0 = "sing", time.monotonic()
+                self.title.setText("¡Canta fuerte! (8 s)")
+                self.text.setText("Canta la parte más fuerte de una canción, pegado al micro.")
+        else:
+            self.progress.setValue(int(min(1.0, (self.SILENCE_S + el) / (self.SILENCE_S + self.SING_S)) * 1000))
+            if el >= self.SING_S:
+                self._finish(ch.take_stats())
+
+    def _finish(self, sing: dict) -> None:
+        self._phase = "done"
+        sug = suggest_mic(self._noise or {}, sing)
+        self.btn_start.setText("Repetir")
+        self.btn_start.setEnabled(True)
+        lines = [f"Ruido de fondo: {sug.noise_db:.0f} dBFS · Picos al cantar: {sug.peak_db:.0f} dBFS"]
+        if sug.ok:
+            self.result_ = sug
+            self.btn_apply.setEnabled(True)
+            self.title.setText("¡Listo!")
+            lines.append(f"Ganancia de entrada: {sug.trim_db:+.0f} dB · Puerta: {sug.gate_db:.0f} dB")
+        else:
+            self.result_ = None
+            self.title.setText("No ha funcionado")
+        if sug.advice:
+            lines.append("⚠ " + sug.advice)
+        elif sug.ok:
+            lines.append("El mando de la tarjeta está bien. Pulsa Aplicar.")
+        self.text.setText("\n".join(lines))
+
+
+class LatencyDialog(QDialog):
+    """Prueba de latencia: pitidos por la salida que se graban por el micro."""
+
+    def __init__(self, player: MultitrackPlayer, settings: config.Settings, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Prueba de latencia")
+        self.setMinimumWidth(520)
+        self.player, self.settings = player, settings
+        self._thread = None
+        self._result = None
+        self._error = ""
+        v = QVBoxLayout(self)
+        self.text = QLabel("Acerca el micro al altavoz o a los cascos y pulsa Medir. Sonarán cuatro pitidos "
+                           "cortos; la música se para un momento.\n\nSe mide el retraso de ida y vuelta: lo que "
+                           "tarda tu voz en salir por los altavoces. Por debajo de 15 ms no se nota al cantar.")
+        self.text.setWordWrap(True)
+        self.result = QLabel("")
+        self.result.setObjectName("songTitle")
+        self.result.setWordWrap(True)
+        self.detail = QLabel("")
+        self.detail.setWordWrap(True)
+        buttons = QDialogButtonBox()
+        self.btn = buttons.addButton("Medir", QDialogButtonBox.ActionRole)
+        buttons.addButton("Cerrar", QDialogButtonBox.RejectRole)
+        self.btn.clicked.connect(self._measure)
+        buttons.rejected.connect(self.reject)
+        for w in (self.text, self.result, self.detail, buttons):
+            v.addWidget(w)
+        self.timer = QTimer(self)
+        self.timer.setInterval(100)
+        self.timer.timeout.connect(self._poll)
+        if settings.latency_ms > 0:
+            self.result.setText(f"Última medida: {settings.latency_ms:.0f} ms")
+
+    def _measure(self) -> None:
+        import threading
+
+        from .. import latency
+
+        st = self.settings
+        self.btn.setEnabled(False)
+        self.result.setText("Midiendo…")
+        self.detail.setText("")
+        self._was_mic = self.player.mic_enabled
+        self.player.pause()
+        self.player.close_audio()
+        rate = st.audio_samplerate or int(self.player.samplerate or 48000)
+
+        def work():
+            try:
+                self._result = latency.run(st.output_device, st.input_device, st.input_channel, rate,
+                                           st.audio_blocksize, st.pa_channel)
+            except Exception as exc:
+                self._error = str(exc) or exc.__class__.__name__
+        self._result, self._error = None, ""
+        self._thread = threading.Thread(target=work, daemon=True)
+        self._thread.start()
+        self.timer.start()
+
+    def _poll(self) -> None:
+        from ..latency import GOOD_MS
+
+        if self._thread is None or self._thread.is_alive():
+            return
+        self.timer.stop()
+        self._thread = None
+        self.btn.setEnabled(True)
+        self.btn.setText("Medir otra vez")
+        self.player.ensure_monitor()
+        r = self._result
+        if r is None:
+            self.result.setText("No se pudo medir")
+            self.detail.setText(f"{self._error}\n\nCon ASIO, la entrada y la salida deben ser la misma tarjeta "
+                                "(Ajustes de audio).")
+            return
+        if not r.ok:
+            self.result.setText("No se oyó el pitido")
+            self.detail.setText("Acerca más el micro al altavoz o a los cascos, sube el volumen y repite. "
+                                "Comprueba también el canal del micro.")
+            return
+        self.settings.latency_ms = float(r.roundtrip_ms)
+        self.settings.save()
+        if r.roundtrip_ms <= GOOD_MS:
+            self.result.setText(f"✓ {r.roundtrip_ms:.0f} ms de ida y vuelta: perfecto para cantar")
+            tips = ""
+        else:
+            self.result.setText(f"⚠ {r.roundtrip_ms:.0f} ms de ida y vuelta: se nota el retraso")
+            tips = ("Para bajarla: usa ASIO (Focusrite USB ASIO), búfer de 128 o 64 muestras y 48 kHz en "
+                    "Ajustes de audio. Si aun así se nota, enciende Direct Monitor en la Scarlett y desmarca "
+                    "«Oírme por los altavoces» (te oirás sin efectos, pero sin retraso).")
+        rep = f"El controlador dice {r.reported_ms:.0f} ms. " if r.reported_ms > 0 else ""
+        self.detail.setText(rep + "La cifra incluye el camino del sonido por el aire (unos 3 ms por metro). "
+                            + tips)
+

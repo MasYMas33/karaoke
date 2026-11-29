@@ -379,12 +379,23 @@ class JobQueue(QObject):
             cancel_event=self._cancel,
         )
         self.library.update(song_id, status=lib.SEPARATED, model=label, error="")
+        self._measure_loudness(song)
         wanted = song_id in self._lyrics_after
         self._lyrics_after.discard(song_id)
         redo = (lib.LYR_NONE, lib.LYR_TEXT) + ((lib.LYR_MISSING, lib.LYR_ERROR) if wanted else ())
         if (self.settings.auto_lyrics or wanted) and song.lyrics_status in redo:
             # Justo a continuación: cada canción queda lista (pistas + letra) antes de pasar a la siguiente
             self.enqueue_lyrics(song_id, front=True)
+
+    def _measure_loudness(self, song: lib.Song) -> None:
+        """Mide el volumen de la canción para igualarlo al reproducir (no es grave si falla)."""
+        from . import loudness
+
+        try:
+            fresh = self.library.get(song.id) or song
+            self.library.update(song.id, loudness=round(loudness.measure_song(fresh), 2))
+        except Exception:
+            pass
 
     def _lyrics(self, song: lib.Song, force_transcribe: bool = False) -> None:
         """Conseguir la letra con los menos errores posibles y sincronizarla.

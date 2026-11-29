@@ -1,4 +1,4 @@
-# Karaoke IA (versión 0.9 – fases 1 a 5)
+# Karaoke IA (versión 0.10 – fases 1 a 5 + micro y sonido)
 
 Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
 El plan completo está en [PLAN.md](PLAN.md).
@@ -87,6 +87,21 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 ![Vídeo de la canción](docs/captura_video.png)
 
 ![Tono y velocidad](docs/captura_tono_velocidad.png)
+
+### Micro y sonido (0.10)
+- **Cadena del micro en el orden correcto**: **ganancia de entrada** (de −12 a **+24 dB**) → **filtro de graves** (80 Hz, ajustable de 40 a 200) → puerta → auto-tune → ecualizador → **compresor con compensación automática** → eco y reverb → volumen (hasta **200 %**) → **limitador** con techo a −1 dB. Con un micro dinámico como el SM57, la ganancia de entrada hace que la puerta y el compresor reciban la voz a buen nivel.
+- **Limitador también en la salida general** (música y micros), en lugar del recorte de antes: puedes subir el micro o la música sin que distorsione.
+- **Medidor en dB** de −60 a 0 con zonas verde (hasta −18), ámbar (hasta −6) y roja, **pico retenido** 1,5 s y piloto **SATURA** que se queda 2 s. Debajo, si la puerta está abierta, cuánto comprimen el compresor y los limitadores, y un aviso si **la entrada de la tarjeta satura** («baja el mando de la Scarlett») o si **llega poca voz** («súbelo»).
+- **Ajustar mi micro…**: calla 3 s y canta fuerte 8 s; la app pone la ganancia de entrada para que los picos queden en −12 dB y la puerta 6 dB por encima del ruido, y te dice si debes tocar el mando de la tarjeta.
+- **Perfil Scarlett Solo + SM57** (botón en la página del micro cuando hay una Focusrite conectada, y preset de efectos): ASIO, 48 kHz, búfer 128, canal 1, filtro de graves a 80 Hz, ganancia +12 dB, medios +1 y agudos +3, y los consejos para la tarjeta (48V e INST apagados, AIR encendido, **Direct Monitor apagado**, aro de ganancia ámbar y nunca rojo).
+- Al cambiar de preset de efectos se conservan **la ganancia, la puerta y el volumen** del micro: son de tu micro, no del efecto.
+- **Volumen del micro y de la música en la pantalla de karaoke**: **Re Pág / Av Pág** micro, **↑ / ↓** (o **Mayús+↑/↓**) música, **rueda del ratón** micro y **Mayús+rueda** música. Sale un indicador grande «Micro · Música» 2 s, y con el micro encendido hay un **medidor pequeño** en la esquina que se pone rojo y dice SATURA si te pasas. En el mezclador, la tira de volumen general se llama ahora **Música** (no afecta a los micros).
+- **Igualar el volumen de las canciones** (Ajustes > Audio, activado): cada canción se mide en LUFS al analizarla y al reproducirla se sube o se baja hasta −14 LUFS (como mucho +6 / −12 dB). Las ya analizadas se miden solas en segundo plano al abrir la app. Los archivos no se tocan.
+- **Probar latencia…**: suenan cuatro pitidos por la salida y se graban por el micro (acércalo al altavoz o a los cascos). Muestra el retraso de ida y vuelta y avisa si pasa de **15 ms**, con lo que hay que cambiar (ASIO, búfer 128 o 64, 48 kHz; o Direct Monitor sin efectos).
+
+![Ganancia, medidor y asistente del micro](docs/captura_micro_ganancia.png)
+
+![Volumen del micro y de la música en la tele](docs/captura_volumen_micro_musica.png)
 
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
