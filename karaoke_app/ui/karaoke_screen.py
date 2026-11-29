@@ -7,6 +7,8 @@ completa, mientras la ventana principal sigue en el portátil. Se maneja con el 
     + / −    volumen de la voz guía  ↑ / ↓  volumen general
     ← / →    5 s atrás / adelante    Inicio volver al principio
     M        mezclador               N      siguiente turno
+    T        guía de tono sí / no    E      siguiente efecto del micro
+    Ctrl M   micrófono sí / no
     F11 / F  pantalla completa       P      llevar a la otra pantalla
     Ctrl + / Ctrl −  tamaño de la letra       Esc  salir de pantalla completa / cerrar
 """
@@ -39,6 +41,8 @@ from ..karaoke_timeline import (
     Timeline,
 )
 from ..lyrics import CHAR_LANGUAGES
+from ..pitch import note_name
+from ..scoring import fold
 from .mixer import MixerPanel
 
 ACCENT = QColor(255, 110, 199)       # parte ya cantada
@@ -49,7 +53,13 @@ MUTED = QColor(190, 180, 200)
 SHADOW = QColor(0, 0, 0, 170)
 NEXT_TURN_DELAY = 10.0  # segundos entre una canción y el siguiente turno
 HINTS = ("Espacio pausa · G voz guía · +/− volumen voz · ←/→ 5 s · M mezclador · N siguiente turno · "
-         "F11 pantalla completa · P otra pantalla · Esc salir")
+         "T guía de tono · E efecto del micro · F11 pantalla completa · P otra pantalla · Esc salir")
+HIT = QColor(110, 235, 150)          # tono acertado
+MISS = QColor(255, 255, 255, 200)    # tono fuera
+NOTE_BAR = QColor(255, 255, 255, 85)
+NOTE_NOW = QColor(255, 110, 199, 190)
+GUIDE_PAST = 1.6   # segundos de guía que se ven ya pasados
+GUIDE_AHEAD = 4.4  # y por venir
 
 
 def _font(px: float, bold: bool = True) -> QFont:
@@ -92,6 +102,9 @@ class KaraokeCanvas(QWidget):
         self.osd = ""
         self.osd_until = 0.0
         self.show_hints = True
+        self.session = None        # SingSession (micrófono, tono y puntuación)
+        self.show_guide = True
+        self.mic_on = False
 
     # ---- utilidades de dibujo ---------------------------------------------
     def _text(self, p: QPainter, rect: QRectF, text: str, font: QFont, color: QColor,
@@ -160,11 +173,15 @@ class KaraokeCanvas(QWidget):
             elif st.phase == INTRO:
                 self._paint_intro(p, w, h, st)
             elif st.phase == INSTRUMENTAL:
+                self._paint_guide(p, w, h)
                 self._paint_instrumental(p, w, h, st)
             elif st.phase == OUTRO:
                 self._paint_message(p, w, h, "♪", "Fin de la letra")
             else:
+                self._paint_guide(p, w, h)
                 self._paint_lines(p, w, h, st)
+            if not self.finished:
+                self._paint_score(p, w, h)
             self._paint_next_badge(p, w, h)
             if self.paused and not self.finished:
                 self._pill(p, QPointF(w / 2, h * 0.2), "En pausa · pulsa Espacio", _font(h * 0.03),
@@ -175,6 +192,120 @@ class KaraokeCanvas(QWidget):
             self._text(p, QRectF(12, h - h * 0.06, w - 24, h * 0.05), HINTS, _font(max(11, h * 0.019), False),
                        QColor(255, 255, 255, 140), shadow=False)
         p.end()
+
+    # ---- guía de tono y puntuación -------------------------------------------
+    def _paint_guide(self, p: QPainter, w: float, h: float) -> None:
+        """Las notas de la voz original pasan de derecha a izquierda; el punto es quien canta."""
+        ses = self.session
+        if not self.show_guide or ses is None:
+            return
+        ref = ses.reference
+        lane = QRectF(w * 0.04, h * 0.145, w * 0.92, h * 0.175)
+        if ref is None:
+            if ses.analyzing:
+                self._text(p, lane, "Preparando la guía de tono…", _font(h * 0.022, False),
+                           QColor(255, 255, 255, 110), shadow=False)
+            return
+        p.save()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 95))
+        p.drawRoundedRect(lane, h * 0.012, h * 0.012)
+        span = GUIDE_PAST + GUIDE_AHEAD
+        x_now = lane.x() + lane.width() * GUIDE_PAST / span
+        t = self.t
+        lo = min(ref.low, ref.high - 10) - 2.5
+        hi = max(ref.high, lo + 13) + 2.5
+
+        def x_of(tt: float) -> float:
+            return lane.x() + (tt - (t - GUIDE_PAST)) / span * lane.width()
+
+        def y_of(m: float) -> float:
+            return lane.bottom() - (m - lo) / (hi - lo) * lane.height()
+
+        bar_h = max(4.0, lane.height() / (hi - lo) * 0.8)
+        notes = ref.notes_between(t - GUIDE_PAST, t + GUIDE_AHEAD)
+        for n in notes:
+            x0, x1 = max(lane.x(), x_of(n.start)), min(lane.right(), x_of(n.end))
+            if x1 <= x0:
+                continue
+            y = y_of(n.midi)
+            p.setBrush(NOTE_NOW if n.start <= t <= n.end else NOTE_BAR)
+            p.drawRoundedRect(QRectF(x0, y - bar_h / 2, x1 - x0, bar_h), bar_h / 2, bar_h / 2)
+        # Rastro de quien canta (llevado a la octava de la guía)
+        if self.mic_on:
+            r = max(2.5, bar_h * 0.42)
+            for tt, m, hit in ses.trail_since(t - GUIDE_PAST):
+                if m != m or tt > t + 0.05:  # NaN: sin voz
+                    continue
+                target = ref.at(tt)
+                if target != target:
+                    target = (lo + hi) / 2
+                shown = target + fold(m - target)
+                p.setBrush(HIT if hit else MISS)
+                p.drawEllipse(QPointF(x_of(tt), y_of(min(hi, max(lo, float(shown))))), r, r)
+        # Línea de "ahora"
+        p.setPen(QPen(QColor(255, 255, 255, 120), max(1.0, h * 0.002)))
+        p.drawLine(QPointF(x_now, lane.y() + 4), QPointF(x_now, lane.bottom() - 4))
+        cur = ses.current_pitch() if self.mic_on else float("nan")
+        if cur == cur:
+            self._text(p, QRectF(lane.x() + 8, lane.y() + 2, w * 0.2, h * 0.03), note_name(cur),
+                       _font(h * 0.02), QColor(255, 255, 255, 170), Qt.AlignLeft | Qt.AlignTop, shadow=False)
+        elif not self.mic_on:
+            self._text(p, QRectF(lane.x() + 8, lane.y() + 2, lane.width() - 16, h * 0.03),
+                       "Activa el micrófono (Ctrl+M) para puntuar", _font(h * 0.019, False),
+                       QColor(255, 255, 255, 140), Qt.AlignLeft | Qt.AlignTop, shadow=False)
+        p.restore()
+
+    def _stars(self, p: QPainter, center: QPointF, size: float, stars: float) -> None:
+        f = _font(size)
+        fm = QFontMetricsF(f)
+        step = fm.horizontalAdvance("★") * 1.05
+        x = center.x() - step * 2.5
+        rect_h = fm.height()
+        for i in range(5):
+            r = QRectF(x + i * step, center.y() - rect_h / 2, step, rect_h)
+            self._text(p, r, "★", f, QColor(255, 255, 255, 60), shadow=False)
+            part = max(0.0, min(1.0, stars - i))
+            if part > 0:
+                p.save()
+                p.setClipRect(QRectF(r.x(), r.y(), r.width() * part, r.height()))
+                self._text(p, r, "★", f, QColor(255, 200, 70), shadow=False)
+                p.restore()
+
+    def _paint_score(self, p: QPainter, w: float, h: float) -> None:
+        ses = self.session
+        rating = ses.live_score if ses is not None else None
+        if rating is None:
+            return
+        f = _font(h * 0.034)
+        text = f"{rating.score:,}".replace(",", ".")
+        pad = w * 0.025
+        self._text(p, QRectF(pad, h * 0.83, w * 0.3, h * 0.05), text, f, TEXT, Qt.AlignLeft | Qt.AlignVCenter)
+        size = h * 0.024
+        step = QFontMetricsF(_font(size)).horizontalAdvance("★") * 1.05
+        self._stars(p, QPointF(pad + step * 2.5, h * 0.885), size, rating.stars)
+
+    def _paint_result(self, p: QPainter, w: float, h: float, y: float) -> float:
+        """Nota final de la canción. Devuelve dónde acaba (para colocar lo de debajo)."""
+        res = self.session.result if self.session is not None else None
+        if res is None:
+            return y
+        r = res.rating
+        who = f"{res.singer}: " if res.singer else ""
+        self._text(p, QRectF(0, y, w, h * 0.05), f"{who}{r.label}", _font(h * 0.036), TEXT)
+        self._text(p, QRectF(0, y + h * 0.05, w, h * 0.09), f"{r.score:,}".replace(",", "."),
+                   _font(h * 0.08), ACCENT)
+        self._stars(p, QPointF(w / 2, y + h * 0.17), h * 0.045, r.stars)
+        extra = ""
+        if res.new_record and res.best is not None:
+            extra = "¡Nuevo récord de la canción!"
+        elif res.best is not None:
+            best = res.best
+            extra = f"Récord: {best.get('score', 0):,}".replace(",", ".") + (
+                f" ({best['singer']})" if best.get("singer") else "")
+        if extra:
+            self._text(p, QRectF(0, y + h * 0.215, w, h * 0.04), extra, _font(h * 0.026, False), MUTED)
+        return y + h * 0.27
 
     def _paint_header(self, p: QPainter, w: float, h: float) -> None:
         if self.duration > 0:
@@ -327,6 +458,25 @@ class KaraokeCanvas(QWidget):
                    QColor(0, 0, 0, 140), TEXT)
 
     def _paint_finished(self, p: QPainter, w: float, h: float) -> None:
+        if self.session is not None and self.session.result is not None:
+            if not self.next_turn:
+                y = self._paint_result(p, w, h, h * 0.27)
+                self._text(p, QRectF(0, y + h * 0.04, w, h * 0.05),
+                           "Añade canciones a los turnos para seguir cantando", _font(h * 0.03, False), MUTED)
+                return
+            self._paint_result(p, w, h, h * 0.13)
+            if self.next_turn:
+                singer, song = self.next_turn
+                self._text(p, QRectF(0, h * 0.45, w, h * 0.05), "Siguiente turno", _font(h * 0.03, False), MUTED)
+                self._text(p, QRectF(0, h * 0.5, w, h * 0.09), singer or "Siguiente canción", _font(h * 0.07), ACCENT)
+                self._text(p, QRectF(0, h * 0.6, w, h * 0.06), song, _font(h * 0.04), TEXT)
+                if self.next_in is not None:
+                    self._text(p, QRectF(0, h * 0.68, w, h * 0.05),
+                               f"Empieza en {int(self.next_in) + 1} s · N para empezar ya · Esc para parar",
+                               _font(h * 0.026, False), MUTED)
+                    self._bar(p, QRectF(w * 0.35, h * 0.745, w * 0.3, h * 0.008),
+                              1 - self.next_in / NEXT_TURN_DELAY)
+            return
         if self.next_turn:
             singer, song = self.next_turn
             self._text(p, QRectF(0, h * 0.28, w, h * 0.06), "Siguiente turno", _font(h * 0.036, False), MUTED)
@@ -499,6 +649,12 @@ class KaraokeWindow(QWidget):
         c.paused = not player.playing
         c.finished = bool(player.length) and player.position >= player.length and not player.playing
         c.state = self.timeline.state(c.t) if self.timeline else None
+        ses = getattr(host, "singing", None)
+        if ses is not None:
+            ses.update()
+        c.session = ses
+        c.mic_on = player.mic_enabled
+        c.show_guide = bool(host.settings.pitch_guide)
         # Al acabar la canción: cuenta atrás y siguiente turno
         if c.finished and nxt is not None:
             if self._next_deadline is None:
@@ -538,6 +694,9 @@ class KaraokeWindow(QWidget):
             ("Pausa / seguir", "Espacio", h.toggle_play),
             ("Voz guía sí / no", "G", self.toggle_guide),
             ("Mezclador", "M", self.toggle_mixer),
+            ("Micrófono sí / no", "Ctrl+M", self.toggle_mic),
+            ("Siguiente efecto del micrófono", "E", self.next_effect),
+            ("Guía de tono sí / no", "T", self.toggle_pitch_guide),
             ("Siguiente turno", "N", self.next_turn),
             ("Volver al principio", "Inicio", lambda: h.seek_to(0)),
             None,
@@ -587,8 +746,14 @@ class KaraokeWindow(QWidget):
             h.seek_to(h.player.time + 5)
         elif key == Qt.Key_Home:
             h.seek_to(0)
+        elif ctrl and key == Qt.Key_M:
+            self.toggle_mic()
         elif key == Qt.Key_M:
             self.toggle_mixer()
+        elif key == Qt.Key_T:
+            self.toggle_pitch_guide()
+        elif key == Qt.Key_E:
+            self.next_effect()
         elif key == Qt.Key_N:
             self.next_turn()
         elif key in (Qt.Key_F11, Qt.Key_F):
@@ -651,6 +816,21 @@ class KaraokeWindow(QWidget):
         self.host.settings.karaoke_text_size = s
         self.host.settings.save()
         self.show_osd(f"Tamaño de la letra {int(round(s * 100))} %")
+
+    def toggle_mic(self) -> None:
+        on = self.host.set_mic_enabled(not self.host.player.mic_enabled)
+        err = self.host.player.mic_error
+        self.show_osd(err if err else ("Micrófono activado" if on else "Micrófono apagado"), 3.0 if err else 1.6)
+
+    def next_effect(self) -> None:
+        name = self.host.cycle_mic_preset()
+        self.show_osd(f"Efecto del micro: {name}")
+
+    def toggle_pitch_guide(self) -> None:
+        s = self.host.settings
+        s.pitch_guide = not s.pitch_guide
+        s.save()
+        self.show_osd("Guía de tono activada" if s.pitch_guide else "Guía de tono oculta")
 
     def toggle_mixer(self) -> None:
         show = not self.mixer_frame.isVisible()

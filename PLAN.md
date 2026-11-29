@@ -60,12 +60,12 @@ poder empaquetarlo. Los modelos se descargan desde la app la primera vez, con ba
 - Mezclador: volumen, silencio y solo por pista (voz guía al 10–20 %, por ejemplo).
 - Lista de reproducción / cola de cantantes.
 
-### Fase 4 – Audio profesional
-- Selector de API (ASIO, WASAPI, MME), dispositivo de entrada y de salida, tamaño de búfer y frecuencia.
-- Micrófono en tiempo real mezclado con la música (monitorización con baja latencia vía ASIO).
-- Efectos: reverb, eco, ecualizador de 3 bandas, compresor, puerta de ruido y corrección de tono opcional.
-- Presets de efectos guardables.
-- Opcional: puntuación por afinación comparando con la pista de voz original.
+### Fase 4 – Audio profesional ✅ (versión 0.8.0)
+- Hecho: selector de API (ASIO, WASAPI, DirectSound, MME), entrada y salida, canal de entrada, tamaño de búfer y frecuencia.
+- Hecho: micrófono en tiempo real mezclado con la música (stream dúplex con ASIO; entrada aparte si no se puede).
+- Hecho: efectos (puerta de ruido, ecualizador de 3 bandas, compresor, eco, reverb) con presets de serie y propios.
+- Hecho: guía de tono en la pantalla de karaoke y puntuación por afinación con estrellas y récords.
+- Pendiente para una 0.8.x: dos salidas separadas (sala y cascos), varios micrófonos a la vez, prueba de latencia con pitido, auto-tune y detección de tonalidad.
 
 ### Fase 5 – Extras
 - Vídeo de fondo (carpeta de vídeos en bucle) o vídeo propio de la canción sincronizado.

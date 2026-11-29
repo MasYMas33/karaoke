@@ -1,4 +1,4 @@
-# Karaoke IA (versión 0.7 – fases 1, 2 y 3)
+# Karaoke IA (versión 0.8 – fases 1 a 4)
 
 Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
 El plan completo está en [PLAN.md](PLAN.md).
@@ -13,7 +13,7 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 - **Cola de análisis** a la derecha, con una **barra de progreso de toda la cola**, el **tiempo que falta** y la hora a la que terminará. La estimación sale de lo que duran las canciones y se ajusta sola con lo que tarda tu ordenador.
 - **Ficha de la canción** en el mismo panel derecho: con los botones **Cola** y **Canción** de arriba cambias entre la cola y la información de la canción elegida (duración, archivo y carpeta, pistas separadas, modelo, origen e idioma de la letra y cuánto coincide con la voz). Al elegir una canción ya analizada se abre su ficha sola; las demás muestran la cola.
 - **Reproductor** siempre abajo: canción que suena, reproducir/pausa (barra espaciadora), posición, **Voz guía** y acceso al **Mezclador**.
-- **Ajustes** agrupados en Audio (salida, también ASIO), Separación de pistas y Letra.
+- **Ajustes** agrupados en Audio (sistema de audio ASIO/WASAPI/MME, salida, micrófono, búfer y frecuencia), Separación de pistas y Letra.
 
 ## Qué hace ya
 - Importa MP3 y FLAC (**Importar canciones…** en el menú lateral o arrastrando archivos o carpetas a la ventana).
@@ -53,6 +53,21 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 ![Pantalla de karaoke](docs/captura_karaoke.png)
 
 ![Mezclador y turnos](docs/captura_mezclador_turnos.png)
+
+### Audio profesional y micrófono (fase 4)
+- **Ajustes > Audio**: elige el **sistema de audio** (ASIO, WASAPI, DirectSound, MME), la **salida** (altavoces), la **entrada** (micrófono), el **tamaño de búfer** (64 a 2048 muestras; con ASIO, 128 o 256 suele ir bien) y la **frecuencia** (la de cada canción, o fija a 44,1/48/96 kHz: las pistas se convierten al cargarlas).
+- **Micrófono** en el menú lateral (apartado Cantar): **Activar micrófono** mezcla tu voz con la música en tiempo real. Con ASIO, entrada y salida van en el mismo stream para la menor latencia; si eliges dispositivos de sistemas distintos, se abre la entrada aparte. Si la tarjeta tiene varias entradas, elige el **canal**. La app recuerda si lo dejaste activado.
+- **Efectos del micro**: puerta de ruido, ecualizador de 3 bandas (graves, medios, agudos), compresor, eco y reverb, cada uno con su interruptor y sus mandos. **Presets** de serie (Natural, Sin efectos, Estudio, Sala de conciertos, Eco de bar, Estadio, Radio) y **presets propios** con **Guardar como…**.
+- **Oírme por los altavoces**: desmárcalo si ya te oyes por una mesa de mezclas; el micro se sigue analizando para la puntuación.
+- **Guía de tono** en la pantalla de karaoke: las notas de la voz original pasan de derecha a izquierda y tu voz se dibuja encima, **en verde cuando afinas**. Se calcula sola de la pista de voz separada la primera vez que cantas la canción (unos segundos) y se guarda.
+- **Puntuación** de 0 a 10.000 con **estrellas**, en directo abajo a la izquierda y en grande al terminar, con el **récord** de la canción. Cantar una octava más grave o más aguda vale igual. **Dificultad** (Fácil, Normal, Difícil) y **ajuste de retardo** por si la puntuación va desfasada.
+- Atajos nuevos en la pantalla de karaoke: **Ctrl+M** micrófono sí/no, **E** siguiente efecto del micro, **T** guía de tono sí/no.
+
+![Micrófono](docs/captura_microfono.png)
+
+![Guía de tono](docs/captura_guia_tono.png)
+
+![Puntuación](docs/captura_puntuacion.png)
 
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
