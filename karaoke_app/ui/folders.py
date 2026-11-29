@@ -4,7 +4,9 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal
+from datetime import datetime, timedelta
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -13,6 +15,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -155,6 +158,18 @@ class FoldersDialog(QDialog):
         self.accept()
 
 
+def fmt_eta(seconds: float) -> str:
+    """Tiempo aproximado en palabras: “menos de 1 min”, “unos 12 min”, “1 h 20 min”."""
+    minutes = int(round(seconds / 60))
+    if minutes < 1:
+        return "menos de 1 min"
+    if minutes < 60:
+        return f"unos {minutes} min"
+    h, m = divmod(minutes, 60)
+    m = int(round(m / 5) * 5) % 60  # en horas, de 5 en 5 minutos
+    return f"{h} h {m} min" if m else f"{h} h"
+
+
 KIND_LABELS = {SEPARATE: "pistas", LYRICS: "letra", TRANSCRIBE: "transcribir la letra"}
 
 
@@ -174,10 +189,32 @@ class QueuePanel(QWidget):
         head.addWidget(self.title)
         head.addStretch(1)
         layout.addLayout(head)
+        # Avance total de la cola y tiempo que falta
+        self.total_box = QWidget()
+        tv = QVBoxLayout(self.total_box)
+        tv.setContentsMargins(0, 2, 0, 6)
+        tv.setSpacing(4)
+        self.total_bar = QProgressBar()
+        self.total_bar.setObjectName("totalBar")
+        self.total_bar.setRange(0, 1000)
+        self.total_bar.setTextVisible(False)
+        self.total_bar.setFixedHeight(8)
+        self.eta = QLabel("")
+        self.eta.setObjectName("eta")
+        self.eta.setWordWrap(True)
+        tv.addWidget(self.total_bar)
+        tv.addWidget(self.eta)
+        layout.addWidget(self.total_box)
+
         self.now = QLabel("")
         self.now.setObjectName("queueNow")
         self.now.setWordWrap(True)
         layout.addWidget(self.now)
+        self.job_bar = QProgressBar()
+        self.job_bar.setRange(0, 1000)
+        self.job_bar.setTextVisible(False)
+        self.job_bar.setFixedHeight(5)
+        layout.addWidget(self.job_bar)
 
         self.list = QListWidget()
         self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -209,7 +246,12 @@ class QueuePanel(QWidget):
         layout.addLayout(row)
 
         self._now_msg = ""
+        self._now_frac = 0.0
         jobs.queue_changed.connect(self.refresh)
+        self.eta_timer = QTimer(self)
+        self.eta_timer.setInterval(1000)  # la cuenta atrás se actualiza sola
+        self.eta_timer.timeout.connect(self._update_eta)
+        self.eta_timer.start()
         self.refresh()
 
     # ---- datos -----------------------------------------------------------
@@ -242,12 +284,17 @@ class QueuePanel(QWidget):
         current = self.jobs.current_job
         if current and current[1] == song_id:
             self._now_msg = f"{msg}"
+            self._now_frac = frac
             self._update_now()
 
     def _update_now(self) -> None:
         current = self.jobs.current_job
+        self.job_bar.setVisible(current is not None)
+        self.job_bar.setValue(int(self._now_frac * 1000) if current else 0)
+        self._update_eta()
         if current is None:
             self._now_msg = ""
+            self._now_frac = 0.0
             waiting = self.list.count()
             self.now.setText("Empezando…" if waiting else
                              "No hay nada en cola.\nSelecciona canciones en la biblioteca y pulsa "
@@ -259,6 +306,21 @@ class QueuePanel(QWidget):
         what = "Separando pistas" if kind == SEPARATE else "Letra"
         self.now.setText(f"<span style='color:#8b9098'>AHORA</span><br><b>{name}</b><br>"
                          f"<span style='color:#c9ccd1'>{self._now_msg or what + '…'}</span>")
+
+    def _update_eta(self) -> None:
+        frac = self.jobs.overall_progress()
+        if frac is None:
+            self.total_box.hide()
+            return
+        self.total_box.show()
+        self.total_bar.setValue(int(frac * 1000))
+        left = self.jobs.remaining_seconds()
+        songs = len(self.jobs.pending_songs()) + (1 if self.jobs.current_job else 0)
+        end = datetime.now() + timedelta(seconds=left)
+        what = "1 canción" if songs == 1 else f"{songs} canciones"
+        self.eta.setText(f"<b>{int(frac * 100)} %</b> · faltan {fmt_eta(left)}<br>"
+                         f"<span style='color:#8b9098'>{what} · termina hacia las {end:%H:%M}</span>")
+        self.eta.setToolTip("Estimación según lo que duran las canciones y lo que han tardado las anteriores")
 
     def selected_ids(self) -> list[int]:
         return [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())

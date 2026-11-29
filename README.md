@@ -1,4 +1,4 @@
-# Karaoke IA (versión 0.5 – fases 1 y 2)
+# Karaoke IA (versión 0.6 – fases 1 y 2)
 
 Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
 El plan completo está en [PLAN.md](PLAN.md).
@@ -7,9 +7,9 @@ El plan completo está en [PLAN.md](PLAN.md).
 
 ## La ventana
 Organizada como las apps de karaoke conocidas (KaraFun, Singa):
-- **Menú lateral** a la izquierda: **Biblioteca**, **Canción** (letra y mezclador de la canción elegida), **Añadir música** (carpetas o archivos sueltos), el estado del motor de IA, **Ajustes** y **Buscar actualizaciones**.
+- **Menú lateral** a la izquierda: la biblioteca en dos partes, **Por analizar** y **Analizadas** (pistas separadas y letra terminada, listas para cantar), con cuántas hay en cada una; **Canción** (letra y mezclador de la canción elegida), **Añadir música** (carpetas o archivos sueltos), el estado del motor de IA, **Ajustes** y **Buscar actualizaciones**.
 - **Biblioteca** en el centro: buscador, filtro (sin analizar, en cola, listas, con errores) y los botones **Analizar selección**, **Analizar todo lo pendiente** y **Más acciones**. Los estados van en color: verde listo, rosa en cola o en marcha, rojo error.
-- **Cola de análisis** siempre visible a la derecha.
+- **Cola de análisis** siempre visible a la derecha, con una **barra de progreso de toda la cola**, el **tiempo que falta** y la hora a la que terminará. La estimación sale de lo que duran las canciones y se ajusta sola con lo que tarda tu ordenador.
 - **Reproductor** siempre abajo: canción que suena, reproducir/pausa (barra espaciadora), posición, **Voz guía** y acceso al **Mezclador**.
 - **Ajustes** agrupados en Audio (salida, también ASIO), Separación de pistas y Letra.
 

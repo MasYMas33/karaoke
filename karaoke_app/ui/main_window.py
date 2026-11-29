@@ -344,9 +344,16 @@ class MainWindow(QMainWindow):
 
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
-        self.nav_library = self._nav_button("Biblioteca", "Todas tus canciones")
+        section = QLabel("BIBLIOTECA")
+        section.setObjectName("sectionLabel")
+        v.addWidget(section)
+        self.nav_todo = self._nav_button("Por analizar", "Canciones a las que aún les faltan las pistas o la letra")
+        self.nav_ready = self._nav_button("Analizadas", "Canciones con las pistas separadas y la letra hecha")
         self.nav_song = self._nav_button("Canción", "Letra y mezclador de la canción elegida")
-        for i, b in enumerate((self.nav_library, self.nav_song)):
+        self.nav_library = self.nav_todo  # compatibilidad
+        for i, b in enumerate((self.nav_todo, self.nav_ready, self.nav_song)):
+            if b is self.nav_song:
+                v.addSpacing(10)
             self.nav_group.addButton(b, i)
             v.addWidget(b)
         self.nav_group.idClicked.connect(self.show_page)
@@ -386,7 +393,7 @@ class MainWindow(QMainWindow):
         v.setSpacing(12)
 
         head = QHBoxLayout()
-        title = QLabel("Biblioteca")
+        self.page_title = title = QLabel("Por analizar")
         title.setObjectName("pageTitle")
         self.count_label = QLabel("")
         self.count_label.setObjectName("muted")
@@ -402,9 +409,7 @@ class MainWindow(QMainWindow):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.refresh)
         self.status_filter = QComboBox()
-        for key, label in (("", "Todas las canciones"), ("pending", "Sin analizar"), ("queued", "En cola"),
-                           ("ready", "Listas para cantar"), ("error", "Con errores")):
-            self.status_filter.addItem(label, key)
+        self.status_filter.setMinimumWidth(190)
         self.status_filter.setToolTip("Mostrar solo algunas canciones")
         self.status_filter.currentIndexChanged.connect(self.refresh)
         row.addWidget(self.search, 1)
@@ -562,7 +567,8 @@ class MainWindow(QMainWindow):
         self.strips["vocals"].slider.valueChanged.connect(self._sync_voice_slider)
         self.btn_mixer = QPushButton("Mezclador")
         self.btn_mixer.setToolTip("Volumen, silencio y solo de cada pista")
-        self.btn_mixer.clicked.connect(lambda: (self.show_page(1), self.tabs.setCurrentWidget(self.mixer_box)))
+        self.btn_mixer.clicked.connect(lambda: (self.show_page(self.PAGE_SONG),
+                                                self.tabs.setCurrentWidget(self.mixer_box)))
         h.addWidget(voice)
         h.addWidget(self.voice_slider)
         h.addWidget(self.btn_mixer)
@@ -599,21 +605,63 @@ class MainWindow(QMainWindow):
         outer.addLayout(main, 1)
         outer.addWidget(self._build_player_bar())
         self.setCentralWidget(root)
-        self.show_page(0)
+        self.library_view = ""
+        has_ready = any(self._is_analyzed(s) for s in self.library.all_songs())
+        self.show_page(self.PAGE_READY if has_ready else self.PAGE_TODO)
         self._update_detail()
 
+    # Páginas del menú lateral: las dos partes de la biblioteca y la canción elegida
+    PAGE_TODO, PAGE_READY, PAGE_SONG = 0, 1, 2
+    FILTERS = {
+        "todo": (("", "Todas"), ("pending", "Sin empezar"), ("queued", "En cola"), ("error", "Con errores")),
+        "ready": (("", "Todas"), ("synced", "Con letra sincronizada"), ("nolyrics", "Sin letra")),
+    }
+
     def show_page(self, index: int) -> None:
-        self.pages.setCurrentIndex(index)
+        if index == self.PAGE_SONG:
+            self.pages.setCurrentIndex(1)
+        else:
+            self.pages.setCurrentIndex(0)
+            self.set_library_view("ready" if index == self.PAGE_READY else "todo")
         self.nav_group.button(index).setChecked(True)
 
+    def set_library_view(self, view: str) -> None:
+        """Cambia entre "Por analizar" (todo) y "Analizadas" (ready)."""
+        if view == self.library_view:
+            return
+        self.library_view = view
+        self.page_title.setText("Analizadas" if view == "ready" else "Por analizar")
+        for b in (self.btn_analyze, self.btn_analyze_all):
+            b.setVisible(view == "todo")
+        self.status_filter.blockSignals(True)
+        self.status_filter.clear()
+        for key, label in self.FILTERS[view]:
+            self.status_filter.addItem(label, key)
+        self.status_filter.blockSignals(False)
+        self.refresh()
+
+    def _is_analyzed(self, song: lib.Song) -> bool:
+        """Lista para cantar: pistas separadas y letra terminada (sincronizada o sin letra, p. ej. instrumental)."""
+        return (song.has_stems() and song.status == lib.SEPARATED
+                and song.lyrics_status in (lib.LYR_SYNCED, lib.LYR_MISSING)
+                and not self.jobs.is_busy(song.id))
+
     def _open_song(self, play: bool = False) -> None:
-        self.show_page(1)
+        self.show_page(self.PAGE_SONG)
         if play:
             self._play_selected()
 
     # ---- biblioteca ------------------------------------------------------
     def refresh(self) -> None:
+        if not getattr(self, "library_view", ""):
+            return  # todavía construyendo la ventana
         selected = self.selected_ids()
+        everything = self.library.all_songs()
+        ready_n = sum(1 for s in everything if self._is_analyzed(s))
+        todo_n = len(everything) - ready_n
+        self.nav_todo.setText(f"Por analizar   {todo_n}" if todo_n else "Por analizar")
+        self.nav_ready.setText(f"Analizadas   {ready_n}" if ready_n else "Analizadas")
+        in_view = todo_n if self.library_view == "todo" else ready_n
         songs = [s for s in self.library.all_songs(self.search.text().strip()) if self._passes_filter(s)]
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(songs))
@@ -635,10 +683,18 @@ class MainWindow(QMainWindow):
                 self.table.setItem(row, col, item)
         self.table.setSortingEnabled(True)
         filtering = bool(self.search.text()) or bool(self.status_filter.currentData())
-        total = self.library.count()
-        self.count_label.setText(f"{len(songs)} de {total} canciones" if filtering else
-                                 f"{total} canción" if total == 1 else f"{total} canciones")
+        self.count_label.setText(f"{len(songs)} de {in_view} canciones" if filtering else
+                                 f"{in_view} canción" if in_view == 1 else f"{in_view} canciones")
         has_any = bool(songs) or filtering
+        if not everything:
+            hint = ("Tu biblioteca está vacía.\n\nPulsa “Carpetas de música…” a la izquierda para elegir "
+                    "dónde tienes tus canciones,\no arrastra aquí archivos MP3 o FLAC.")
+        elif self.library_view == "todo":
+            hint = "¡Todo analizado!\n\nTus canciones están en “Analizadas”, listas para cantar."
+        else:
+            hint = ("Todavía no hay canciones analizadas.\n\nVe a “Por analizar”, elige canciones y pulsa "
+                    "“Analizar selección”.\nCuando terminen aparecerán aquí.")
+        self.empty_hint.setText(hint)
         self.empty_hint.setVisible(not has_any)
         self.table.setVisible(has_any)
         for row in range(self.table.rowCount()):
@@ -659,9 +715,15 @@ class MainWindow(QMainWindow):
         return ""
 
     def _passes_filter(self, song: lib.Song) -> bool:
+        if self._is_analyzed(song) != (self.library_view == "ready"):
+            return False
         key = self.status_filter.currentData()
         if not key:
             return True
+        if key == "synced":
+            return song.lyrics_status == lib.LYR_SYNCED
+        if key == "nolyrics":
+            return song.lyrics_status != lib.LYR_SYNCED
         if key == "queued":
             return self.jobs.is_busy(song.id)
         if key == "ready":

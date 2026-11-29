@@ -224,3 +224,80 @@ def test_seek_bar_click_jumps_there(libdir):
     assert 3.0 < w.player.time < 7.0, w.player.time
     w.close()
     L.close()
+
+
+def test_eta_and_overall_progress(libdir):
+    """El tiempo que falta sale de lo que duran las canciones y se ajusta con lo que tardan de verdad."""
+    from karaoke_app import library as lib
+    from karaoke_app.jobs import LYRICS, SEPARATE
+    from karaoke_app.ui.folders import fmt_eta
+
+    L = lib.Library()
+    a = L.import_file(make_song(libdir / "A - Uno.flac", seconds=3)).id
+    b = L.import_file(make_song(libdir / "A - Dos.flac", seconds=4)).id
+    q = _stopped_queue(L, rate_separate=0.5, rate_lyrics=0.2)
+    assert q.overall_progress() is None and q.remaining_seconds() == 0
+    q.enqueue_analysis(a)
+    q.enqueue_analysis(b)
+    # Canciones muy cortas cuentan como 30 s: (5 + 0.5·30) + (5 + 0.2·30) por canción = 31 s
+    assert abs(q.remaining_seconds() - 62) < 0.01
+    assert q.overall_progress() == 0.0
+    # Empieza la primera: a mitad de la separación ya cuenta como avance
+    job = q._order.pop(0)
+    q._pending.discard(job)
+    q._current = job
+    q._current_est = q.estimate_job(SEPARATE, L.get(a))
+    import time
+    q._job_started = time.monotonic() - 10  # lleva 10 s, la mitad de lo previsto (20 s)
+    q._current_frac = 0.5
+    assert 0.1 < q.overall_progress() < 0.5
+    # Aprende: si separar tardó el doble de lo previsto, la velocidad estimada sube
+    q._learn(SEPARATE, L.get(a), 5 + 1.0 * 30)
+    assert q.settings.rate_separate > 0.5
+    q._learn(LYRICS, L.get(a), 10_000)  # una descarga de modelo no lo dispara sin límite
+    assert q.settings.rate_lyrics <= 0.2 * 0.6 + 0.2 * 4 * 0.4 + 1e-9
+    assert fmt_eta(20) == "menos de 1 min" and fmt_eta(12 * 60) == "unos 12 min"
+    assert fmt_eta(80 * 60) == "1 h 20 min" and fmt_eta(120 * 60) == "2 h"
+    L.close()
+
+
+def test_library_split_todo_and_ready(libdir):
+    """La biblioteca se divide en “Por analizar” y “Analizadas”."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from karaoke_app import config
+    from karaoke_app import library as lib
+    from karaoke_app.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    L = lib.Library()
+    ids = [L.import_file(make_song(libdir / f"A - {n}.flac", seconds=2 + i)).id
+           for i, n in enumerate(["Uno", "Dos", "Tres"])]
+    # "Uno" ya está analizada: pistas separadas y letra sincronizada
+    song = L.get(ids[0])
+    song.stems_dir.mkdir(parents=True, exist_ok=True)
+    for name in config.REQUIRED_STEMS:
+        make_song(song.stems_dir / f"{name}.flac", seconds=1)
+    L.update(ids[0], status=lib.SEPARATED, lyrics_status=lib.LYR_SYNCED)
+    assert L.get(ids[0]).has_stems()
+
+    q = _stopped_queue(L)
+    w = MainWindow(L, config.Settings(), q)
+    w.show()
+    app.processEvents()
+    titles = lambda: sorted(w.table.item(r, 0).text() for r in range(w.table.rowCount()))  # noqa: E731
+    assert w.library_view == "ready"  # al abrir, lo que ya se puede cantar
+    assert titles() == ["Uno"]
+    assert w.nav_ready.text().endswith("1") and w.nav_todo.text().endswith("2")
+    assert not w.btn_analyze.isVisible()
+    w.show_page(w.PAGE_TODO)
+    assert titles() == ["Dos", "Tres"] and w.btn_analyze.isVisible()
+    assert [w.status_filter.itemData(i) for i in range(w.status_filter.count())] == ["", "pending", "queued", "error"]
+    # En cola: aparece la barra total con el tiempo que falta
+    w.analyze_songs([ids[1]])
+    app.processEvents()
+    assert w.queue_panel.total_box.isVisible()
+    assert "faltan" in w.queue_panel.eta.text()
+    w.close()
+    L.close()

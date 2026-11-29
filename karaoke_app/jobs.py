@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import traceback
 
 from PySide6.QtCore import QObject, Signal
@@ -41,7 +42,12 @@ class JobQueue(QObject):
         self._cond = threading.Condition()
         self._stopping = False
         self._current: tuple[str, int] | None = None
-        self._lyrics_after: set[int] = set()  # "Analizar": letra al terminar de separar aunque no sea automática
+        self._lyrics_after: set[int] = set()
+        # Estimación del tiempo: segundos de trabajo por segundo de canción, aprendidos de lo ya hecho
+        self._job_started = 0.0
+        self._current_frac = 0.0
+        self._current_est = 0.0
+        self._batch_done = 0.0  # trabajo (estimado) terminado desde que la cola dejó de estar vacía  # "Analizar": letra al terminar de separar aunque no sea automática
         self._cancel = threading.Event()
         self._thread = threading.Thread(target=self._run, name="karaoke-jobs", daemon=True)
         self._thread.start()
@@ -254,11 +260,15 @@ class JobQueue(QObject):
                 self._save()
                 continue
             self._cancel.clear()
+            self._job_started = time.monotonic()
+            self._current_frac = 0.0
+            self._current_est = self.estimate_job(kind, song)
             try:
                 if kind == SEPARATE:
                     self._separate(song)
                 else:
                     self._lyrics(song, force_transcribe=(kind == TRANSCRIBE))
+                self._learn(kind, song, time.monotonic() - self._job_started)
                 self.finished.emit(song_id, kind)
             except Exception as exc:  # noqa: BLE001 - cualquier fallo se muestra en la interfaz
                 if self._is_cancel(exc):
@@ -272,9 +282,78 @@ class JobQueue(QObject):
                         self.library.set_lyrics_status(song_id, lib.LYR_ERROR, msg)
                     self.failed.emit(song_id, kind, msg)
             finally:
+                self._batch_done += self._current_est
                 self._current = None
+                self._current_frac = 0.0
+                if not self._order:
+                    self._batch_done = 0.0  # cola terminada: la próxima empieza de cero
                 self._save()
                 self.status_changed.emit(song_id)
+
+    # ---- tiempo estimado ----------------------------------------------------
+    def _report(self, song_id: int, kind: str, frac: float, msg: str) -> None:
+        self._current_frac = max(0.0, min(1.0, frac))
+        self.progress.emit(song_id, kind, frac, msg)
+
+    def _rate(self, kind: str) -> float:
+        return self.settings.rate_separate if kind == SEPARATE else self.settings.rate_lyrics
+
+    def estimate_job(self, kind: str, song: lib.Song | None) -> float:
+        """Segundos que se espera que tarde un trabajo (proporcional a lo que dura la canción)."""
+        duration = max(30.0, song.duration if song else 240.0)
+        return 5.0 + self._rate(kind) * duration
+
+    def _learn(self, kind: str, song: lib.Song, elapsed: float) -> None:
+        """Ajusta la velocidad con lo que de verdad ha tardado (media móvil, sin saltos bruscos)."""
+        duration = max(30.0, song.duration)
+        measured = max(0.0, elapsed - 5.0) / duration
+        if measured <= 0:
+            return
+        old = self._rate(kind)
+        # La primera vez que se descarga un modelo tarda mucho más: no dejar que lo estropee todo
+        measured = min(measured, old * 4)
+        new = round(0.6 * old + 0.4 * measured, 4)
+        if kind == SEPARATE:
+            self.settings.rate_separate = new
+        else:
+            self.settings.rate_lyrics = new
+        try:
+            self.settings.save()
+        except OSError:
+            pass
+
+    def remaining_seconds(self) -> float:
+        """Tiempo que falta para vaciar la cola (trabajo en curso + pendientes + letras que vendrán)."""
+        total = 0.0
+        current = self._current
+        if current is not None:
+            elapsed = time.monotonic() - self._job_started
+            est = self._current_est
+            frac = self._current_frac
+            if frac > 0.1:  # con algo de avance, fiarse más de lo que está tardando de verdad
+                est = 0.5 * est + 0.5 * (elapsed / frac)
+                total += est * (1 - frac)
+            else:
+                total += max(est - elapsed, est * 0.1)
+        jobs = self.pending_jobs()
+        queued_lyrics = {sid for k, sid in jobs if k in (LYRICS, TRANSCRIBE)}
+        for kind, sid in jobs:
+            song = self.library.get(sid)
+            total += self.estimate_job(kind, song)
+            if kind == SEPARATE and sid not in queued_lyrics and self.lyrics_follows(sid):
+                total += self.estimate_job(LYRICS, song)
+        if current and current[0] == SEPARATE and current[1] not in queued_lyrics \
+                and self.lyrics_follows(current[1]):
+            total += self.estimate_job(LYRICS, self.library.get(current[1]))
+        return total
+
+    def overall_progress(self) -> float | None:
+        """Avance de toda la cola (0..1), o None si no hay nada que hacer."""
+        if self._current is None and not self._order:
+            return None
+        done = self._batch_done + (self._current_est * self._current_frac if self._current else 0.0)
+        left = self.remaining_seconds()
+        return done / (done + left) if done + left > 0 else 0.0
 
     @staticmethod
     def _is_cancel(exc: Exception) -> bool:
@@ -296,7 +375,7 @@ class JobQueue(QObject):
             mode=mode,
             model_name=model,
             device_pref=self.settings.device,
-            progress=lambda f, m: self.progress.emit(song_id, SEPARATE, f, m),
+            progress=lambda f, m: self._report(song_id, SEPARATE, f, m),
             cancel_event=self._cancel,
         )
         self.library.update(song_id, status=lib.SEPARATED, model=label, error="")
@@ -320,7 +399,7 @@ class JobQueue(QObject):
         song_id = song.id
         self.library.set_lyrics_status(song_id, lib.LYR_WORKING)
         self.status_changed.emit(song_id)
-        emit = lambda f, m: self.progress.emit(song_id, LYRICS, f, m)  # noqa: E731
+        emit = lambda f, m: self._report(song_id, LYRICS, f, m)  # noqa: E731
         span = lambda a, b: (lambda f, m: emit(a + (b - a) * f, m))  # noqa: E731
 
         st = self.settings

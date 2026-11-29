@@ -67,6 +67,9 @@ class Settings:
     verify_lyrics: bool = True    # comprobar la letra contra lo que se canta y elegir la que cuadra
     whisper_model: str = "turbo"  # turbo (rápido) | large-v3 (máxima precisión)
     music_folders: list = field(default_factory=list)  # carpetas que forman la biblioteca
+    # Para el tiempo estimado: segundos de trabajo por segundo de canción (se ajustan solos)
+    rate_separate: float = 0.35
+    rate_lyrics: float = 0.15
 
     @classmethod
     def load(cls) -> "Settings":

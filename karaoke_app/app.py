@@ -73,6 +73,9 @@ QFrame#queueBox QListWidget::item { padding: 6px 4px; border-bottom: 1px solid #
 QFrame#queueBox QListWidget::item:selected { background: #3a2536; color: white; }
 
 QLabel#queueTitle { font-size: 13pt; font-weight: 700; }
+QProgressBar#totalBar { background: #2f3136; border-radius: 4px; }
+QProgressBar#totalBar::chunk { background: #5fd38d; border-radius: 4px; }
+QLabel#eta { font-size: 10.5pt; }
 QLabel#queueNow { background: #222327; border-radius: 8px; padding: 10px; }
 
 /* Reproductor (abajo) */
