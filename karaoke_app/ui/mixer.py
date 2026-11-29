@@ -1,0 +1,352 @@
+"""Mezclador: volumen, silencio y solo de cada pista, volumen general, medidores y mezclas guardadas.
+
+El mismo mezclador aparece en la ventana principal y, en pequeño, en la pantalla de karaoke.
+Los dos leen y escriben en el mismo reproductor; cuando uno cambia, el otro se pone al día.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import config
+from ..player import MultitrackPlayer
+
+
+def _meter(height: int) -> QProgressBar:
+    m = QProgressBar()
+    m.setObjectName("meter")
+    m.setOrientation(Qt.Vertical)
+    m.setRange(0, 100)
+    m.setTextVisible(False)
+    m.setFixedWidth(6)
+    m.setMinimumHeight(height)
+    m.setValue(0)
+    return m
+
+
+def _level_to_meter(level: float) -> int:
+    """Pico (0..1) a escala de 0..100 parecida a decibelios (−48 dB … 0 dB)."""
+    if level <= 0.0004:
+        return 0
+    import math
+
+    db = 20 * math.log10(min(1.0, level))
+    return int(max(0, min(100, (db + 48) / 48 * 100)))
+
+
+class StemStrip(QWidget):
+    """Canal del mezclador: volumen, medidor, silencio y solo."""
+
+    changed = Signal()
+
+    def __init__(self, name: str, player: MultitrackPlayer, compact: bool = False, parent=None):
+        super().__init__(parent)
+        self.setObjectName("strip")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.name = name
+        self.player = player
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(4)
+
+        self.title = QLabel(config.STEM_LABELS.get(name, name.capitalize()))
+        self.title.setAlignment(Qt.AlignCenter)
+        self.title.setObjectName("stemTitle")
+        self.value = QLabel("100 %")
+        self.value.setAlignment(Qt.AlignCenter)
+        self.value.setObjectName("muted")
+
+        self.slider = QSlider(Qt.Vertical)
+        self.slider.setRange(0, 150)
+        self.slider.setValue(100)
+        self.slider.setMinimumHeight(80 if compact else 140)
+        self.slider.setToolTip(f"Volumen de {self.title.text()} (doble clic: 100 %)")
+        self.slider.valueChanged.connect(self._gain_changed)
+        self.meter = _meter(80 if compact else 140)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addStretch(1)
+        row.addWidget(self.slider)
+        row.addWidget(self.meter)
+        row.addStretch(1)
+
+        self.mute = QPushButton("M" if compact else "Silenciar")
+        self.mute.setObjectName("muteButton")
+        self.mute.setCheckable(True)
+        self.mute.setToolTip("Silenciar esta pista")
+        self.mute.toggled.connect(self._mute_toggled)
+        self.solo = QPushButton("S" if compact else "Solo")
+        self.solo.setObjectName("soloButton")
+        self.solo.setCheckable(True)
+        self.solo.setToolTip("Oír solo esta pista (y las demás que estén en solo)")
+        self.solo.toggled.connect(self._solo_toggled)
+
+        layout.addWidget(self.title)
+        layout.addLayout(row, 1)
+        layout.addWidget(self.value)
+        if compact:
+            buttons = QHBoxLayout()
+            buttons.setSpacing(2)
+            buttons.addWidget(self.mute)
+            buttons.addWidget(self.solo)
+            layout.addLayout(buttons)
+        else:
+            layout.addWidget(self.mute)
+            layout.addWidget(self.solo)
+
+    def mouseDoubleClickEvent(self, event):
+        self.slider.setValue(100)
+
+    def set_gain(self, gain: float) -> None:
+        self.slider.setValue(int(round(gain * 100)))
+
+    def gain(self) -> float:
+        return self.slider.value() / 100.0
+
+    def sync_from_player(self) -> None:
+        for w, value in ((self.slider, int(round(self.player.gains.get(self.name, 1.0) * 100))),
+                         (self.mute, self.player.mutes.get(self.name, False)),
+                         (self.solo, self.player.solos.get(self.name, False))):
+            w.blockSignals(True)
+            w.setValue(value) if isinstance(w, QSlider) else w.setChecked(value)
+            w.blockSignals(False)
+        self.value.setText(f"{self.slider.value()} %")
+
+    def update_meter(self) -> None:
+        self.meter.setValue(_level_to_meter(self.player.levels.get(self.name, 0.0)))
+
+    def _gain_changed(self, value: int) -> None:
+        self.value.setText(f"{value} %")
+        self.player.set_gain(self.name, value / 100.0)
+        self.changed.emit()
+
+    def _mute_toggled(self, on: bool) -> None:
+        self.player.set_mute(self.name, on)
+        self.changed.emit()
+
+    def _solo_toggled(self, on: bool) -> None:
+        self.player.set_solo(self.name, on)
+        self.changed.emit()
+
+
+class MasterStrip(QWidget):
+    """Volumen general de la mezcla."""
+
+    changed = Signal()
+
+    def __init__(self, player: MultitrackPlayer, compact: bool = False, parent=None):
+        super().__init__(parent)
+        self.setObjectName("masterStrip")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.player = player
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(4)
+        title = QLabel("General")
+        title.setAlignment(Qt.AlignCenter)
+        title.setObjectName("stemTitle")
+        self.slider = QSlider(Qt.Vertical)
+        self.slider.setRange(0, 150)
+        self.slider.setValue(int(round(player.master * 100)))
+        self.slider.setMinimumHeight(80 if compact else 140)
+        self.slider.setToolTip("Volumen general (doble clic: 100 %)")
+        self.slider.valueChanged.connect(self._changed)
+        self.meter = _meter(80 if compact else 140)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addStretch(1)
+        row.addWidget(self.slider)
+        row.addWidget(self.meter)
+        row.addStretch(1)
+        self.value = QLabel(f"{self.slider.value()} %")
+        self.value.setAlignment(Qt.AlignCenter)
+        self.value.setObjectName("muted")
+        layout.addWidget(title)
+        layout.addLayout(row, 1)
+        layout.addWidget(self.value)
+        layout.addSpacing(34 if compact else 78)  # alinear con los botones de las otras pistas
+
+    def mouseDoubleClickEvent(self, event):
+        self.slider.setValue(100)
+
+    def _changed(self, value: int) -> None:
+        self.value.setText(f"{value} %")
+        self.player.set_master(value / 100.0)
+        self.changed.emit()
+
+    def sync_from_player(self) -> None:
+        self.slider.blockSignals(True)
+        self.slider.setValue(int(round(self.player.master * 100)))
+        self.slider.blockSignals(False)
+        self.value.setText(f"{self.slider.value()} %")
+
+    def update_meter(self) -> None:
+        self.meter.setValue(_level_to_meter(self.player.master_level))
+
+
+class MixerPanel(QWidget):
+    """Todas las pistas, el volumen general y las mezclas (de serie y guardadas)."""
+
+    changed = Signal()
+
+    def __init__(self, player: MultitrackPlayer, settings: config.Settings, compact: bool = False, parent=None):
+        super().__init__(parent)
+        self.player = player
+        self.settings = settings
+        self.compact = compact
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setSpacing(8)
+
+        top = QHBoxLayout()
+        lab = QLabel("Mezcla:")
+        lab.setObjectName("muted")
+        self.presets = QComboBox()
+        self.presets.setMinimumWidth(200)
+        self.presets.setToolTip("Aplica una mezcla de volúmenes a todas las pistas")
+        self.presets.activated.connect(self._preset_chosen)
+        top.addWidget(lab)
+        top.addWidget(self.presets)
+        if not compact:
+            self.btn_save = QPushButton("Guardar mezcla…")
+            self.btn_save.setToolTip("Guarda los volúmenes actuales con un nombre para usarlos en otras canciones")
+            self.btn_save.clicked.connect(self.save_preset)
+            self.btn_delete = QPushButton("Borrar mezcla")
+            self.btn_delete.clicked.connect(self.delete_preset)
+            self.btn_reset = QPushButton("Quitar silencios y solos")
+            self.btn_reset.clicked.connect(self.clear_mutes)
+            top.addWidget(self.btn_save)
+            top.addWidget(self.btn_delete)
+            top.addStretch(1)
+            top.addWidget(self.btn_reset)
+        else:
+            top.addStretch(1)
+        outer.addLayout(top)
+
+        strips_row = QHBoxLayout()
+        strips_row.setSpacing(4 if compact else 10)
+        strips_row.addStretch(1)
+        self.strips: dict[str, StemStrip] = {}
+        for name in config.STEM_NAMES:
+            strip = StemStrip(name, player, compact)
+            strip.changed.connect(self._strip_changed)
+            self.strips[name] = strip
+            strips_row.addWidget(strip)
+        self.master = MasterStrip(player, compact)
+        self.master.changed.connect(self._strip_changed)
+        strips_row.addSpacing(12)
+        strips_row.addWidget(self.master)
+        strips_row.addStretch(1)
+        outer.addLayout(strips_row, 1)
+        if not compact:
+            tip = QLabel("Consejo: deja la voz guía entre el 10 y el 20 % para cantar encima sin perderte. "
+                         "Doble clic en una pista la deja al 100 %.")
+            tip.setObjectName("muted")
+            tip.setWordWrap(True)
+            outer.addWidget(tip)
+        self.fill_presets()
+
+    # ---- mezclas ---------------------------------------------------------
+    def all_presets(self) -> dict[str, dict]:
+        out = dict(config.MIX_PRESETS)
+        out.update(self.settings.mix_presets or {})
+        return out
+
+    def fill_presets(self) -> None:
+        self.presets.blockSignals(True)
+        self.presets.clear()
+        self.presets.addItem("Elige una mezcla…", "")
+        for name in config.MIX_PRESETS:
+            self.presets.addItem(name, name)
+        own = self.settings.mix_presets or {}
+        if own:
+            self.presets.insertSeparator(self.presets.count())
+            for name in own:
+                self.presets.addItem(f"★ {name}", name)
+        self.presets.setCurrentIndex(0)
+        self.presets.blockSignals(False)
+        if not self.compact:
+            self.btn_delete.setEnabled(bool(own))
+
+    def _preset_chosen(self, index: int) -> None:
+        name = self.presets.itemData(index)
+        if name:
+            self.apply_preset(name)
+        self.presets.setCurrentIndex(0)
+
+    def apply_preset(self, name: str) -> None:
+        gains = self.all_presets().get(name)
+        if gains is None:
+            return
+        for stem, strip in self.strips.items():
+            self.player.set_gain(stem, float(gains.get(stem, 1.0)))
+            self.player.set_mute(stem, False)
+            self.player.set_solo(stem, False)
+        self.sync_from_player()
+        self.changed.emit()
+
+    def current_gains(self) -> dict[str, float]:
+        return {n: s.gain() for n, s in self.strips.items()}
+
+    def save_preset(self) -> None:
+        name, ok = QInputDialog.getText(self, "Guardar mezcla", "Nombre de la mezcla:")
+        name = name.strip()
+        if not ok or not name:
+            return
+        presets = dict(self.settings.mix_presets or {})
+        presets[name] = {k: round(v, 2) for k, v in self.current_gains().items()}
+        self.settings.mix_presets = presets
+        self.settings.save()
+        self.fill_presets()
+
+    def delete_preset(self) -> None:
+        own = list((self.settings.mix_presets or {}).keys())
+        if not own:
+            return
+        name, ok = QInputDialog.getItem(self, "Borrar mezcla", "¿Qué mezcla quieres borrar?", own, 0, False)
+        if ok and name:
+            if QMessageBox.question(self, "Borrar mezcla", f"¿Borrar la mezcla «{name}»?") != QMessageBox.Yes:
+                return
+            presets = dict(self.settings.mix_presets)
+            presets.pop(name, None)
+            self.settings.mix_presets = presets
+            self.settings.save()
+            self.fill_presets()
+
+    def clear_mutes(self) -> None:
+        for stem in self.strips:
+            self.player.set_mute(stem, False)
+            self.player.set_solo(stem, False)
+        self.sync_from_player()
+        self.changed.emit()
+
+    # ---- estado ----------------------------------------------------------
+    def set_available(self, names) -> None:
+        names = set(names)
+        for name, strip in self.strips.items():
+            strip.setVisible(name in names)
+
+    def sync_from_player(self) -> None:
+        for strip in self.strips.values():
+            strip.sync_from_player()
+        self.master.sync_from_player()
+
+    def update_meters(self) -> None:
+        for strip in self.strips.values():
+            if strip.isVisible():
+                strip.update_meter()
+        self.master.update_meter()
+
+    def _strip_changed(self) -> None:
+        self.changed.emit()

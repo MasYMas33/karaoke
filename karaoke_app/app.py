@@ -76,6 +76,7 @@ QPushButton#segButton { border: 1px solid #3a3c41; background: #222327; color: #
     font-weight: 600; }
 QPushButton#segButton[pos="left"] { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 QPushButton#segButton[pos="right"] { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; }
+QPushButton#segButton[pos="middle"] { border-radius: 0; border-left: none; }
 QPushButton#segButton:checked { background: #c846a0; color: white; border-color: #c846a0; }
 QLabel#infoTitle { font-size: 15pt; font-weight: 700; }
 QLabel#infoBadge { border-radius: 9px; padding: 3px 10px; font-weight: 600; background: #2f3136; color: #c9ccd1; }
@@ -105,6 +106,18 @@ QPushButton#playButton:disabled { background: #3a3036; color: #8a7f86; }
 QSlider::groove:horizontal { height: 4px; background: #3a3c41; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: #e85fb6; border-radius: 2px; }
 QSlider::handle:horizontal { background: white; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; }
+
+/* Mezclador */
+QWidget#strip, QWidget#masterStrip { background: #232428; border-radius: 8px; }
+QWidget#masterStrip { background: #2a2230; }
+QProgressBar#meter { background: #151619; border-radius: 3px; }
+QProgressBar#meter::chunk { border-radius: 3px; background: qlineargradient(x1:0, y1:1, x2:0, y2:0,
+    stop:0 #3fbf74, stop:0.7 #e0c34a, stop:1 #e5484d); }
+QSlider::groove:vertical { width: 4px; background: #3a3c41; border-radius: 2px; }
+QSlider::add-page:vertical { background: #e85fb6; border-radius: 2px; }
+QSlider::handle:vertical { background: white; height: 14px; width: 14px; margin: 0 -5px; border-radius: 7px; }
+QPushButton#soloButton:checked { background: #c9a227; color: #1e1f22; }
+QFrame#karaokeMixer { background: #141018; border-top: 1px solid #3a2536; }
 """
 
 

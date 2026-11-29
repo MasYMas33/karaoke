@@ -1,4 +1,4 @@
-# Karaoke IA (versión 0.6 – fases 1 y 2)
+# Karaoke IA (versión 0.7 – fases 1, 2 y 3)
 
 Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
 El plan completo está en [PLAN.md](PLAN.md).
@@ -40,6 +40,19 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 - Mientras suena la canción, la vista previa resalta la palabra que toca.
 
 ![Editor de tiempos](docs/captura_editor_tiempos.png)
+
+### Modo karaoke (fase 3)
+- **Pantalla de karaoke** (botón **Pantalla karaoke** abajo, **Cantar ahora** en la ficha de la canción o Ctrl+K): una ventana aparte con la letra en grande. Se ven **dos líneas**, la que se canta y la siguiente, y la que toca se **rellena de color palabra a palabra**, avanzando dentro de cada palabra al ritmo de la voz.
+- **Cuenta atrás** con tres puntos antes de volver a cantar tras un silencio, aviso de **parte instrumental** con barra y segundos que faltan, portada con título y cantante al empezar.
+- Pensada para la **tele o un segundo monitor**: si hay dos pantallas se abre a pantalla completa en la que no tiene la app; **P** la lleva a la otra pantalla y **F11** (o doble clic) cambia a pantalla completa.
+- Atajos: **Espacio** pausa, **G** voz guía sí/no, **+ / −** volumen de la voz guía, **↑ / ↓** volumen general, **← / →** 5 s, **Inicio** volver a empezar, **M** mezclador, **N** siguiente turno, **Ctrl + / Ctrl −** tamaño de la letra, **Esc** salir. Con el botón derecho tienes el mismo menú.
+- **Mezclador** (pestaña Mezclador y, en pequeño, con **M** en la pantalla de karaoke): volumen, **silenciar** y **solo** por pista, **volumen general**, **medidores** de nivel, **mezclas de serie** (Karaoke con voz guía baja, Sin voz, Sin voz ni coros, Ensayo, Original) y **mezclas propias** con **Guardar mezcla…**. Los volúmenes se recuerdan para la siguiente canción.
+- **Turnos**: en el panel derecho, **Añadir a turnos** apunta quién canta cada canción (recuerda los nombres). Se reordena arrastrando y se guarda aunque cierres la app. **Cantar el siguiente** empieza el primero; al acabar una canción la pantalla anuncia **«Siguiente turno: Laura»** y arranca sola a los 10 s (N para ya, Esc para esperar). En los últimos 30 s de letra se avisa de quién canta después.
+- Mientras suena una canción puedes mirar la biblioteca y elegir otras sin que se corte la música.
+
+![Pantalla de karaoke](docs/captura_karaoke.png)
+
+![Mezclador y turnos](docs/captura_mezclador_turnos.png)
 
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.

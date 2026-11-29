@@ -38,6 +38,8 @@ class SongInfoPanel(QWidget):
     play_requested = Signal()
     lyrics_requested = Signal()
     mixer_requested = Signal()
+    sing_requested = Signal()   # abrir la pantalla de karaoke con esta canción
+    turn_requested = Signal()   # añadirla a los turnos
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -58,10 +60,23 @@ class SongInfoPanel(QWidget):
         outer.addWidget(self.artist)
         outer.addWidget(self.badge, 0, Qt.AlignLeft)
 
+        sing = QHBoxLayout()
+        sing.setSpacing(4)
+        self.btn_sing = QPushButton("Cantar ahora")
+        self.btn_sing.setObjectName("primary")
+        self.btn_sing.setToolTip("Abre la pantalla de karaoke y empieza la canción")
+        self.btn_sing.clicked.connect(self.sing_requested)
+        self.btn_turn = QPushButton("Añadir a turnos")
+        self.btn_turn.setToolTip("Apunta quién la canta y la pone en la lista de turnos")
+        self.btn_turn.clicked.connect(self.turn_requested)
+        sing.addWidget(self.btn_sing, 1)
+        sing.addWidget(self.btn_turn, 1)
+        outer.addLayout(sing)
+
         buttons = QHBoxLayout()
         buttons.setSpacing(4)
         self.btn_play = QPushButton("Reproducir")
-        self.btn_play.setObjectName("primary")
+        self.btn_play.setToolTip("Escuchar aquí, sin abrir la pantalla de karaoke")
         self.btn_play.clicked.connect(self.play_requested)
         self.btn_lyrics = QPushButton("Letra")
         self.btn_lyrics.clicked.connect(self.lyrics_requested)
@@ -99,7 +114,8 @@ class SongInfoPanel(QWidget):
     def set_song(self, song: lib.Song | None) -> None:
         self.song = song
         has = song is not None
-        for w in (self.title, self.artist, self.badge, self.btn_play, self.btn_lyrics, self.btn_mixer,
+        for w in (self.title, self.artist, self.badge, self.btn_sing, self.btn_turn,
+                  self.btn_play, self.btn_lyrics, self.btn_mixer,
                   self.details.parentWidget().parentWidget(), self.btn_folder):
             w.setVisible(has)
         self.empty.setVisible(not has)
