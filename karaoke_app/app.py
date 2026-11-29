@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor, QIcon, QPalette
@@ -46,7 +47,29 @@ def dark_palette() -> QPalette:
     return p
 
 
+def setup_console_log() -> Path:
+    """Con pythonw.exe (app instalada) no hay consola y sys.stdout/sys.stderr son None.
+
+    Cualquier librería que escriba en ellos (barras de progreso de descargas, avisos…) rompe
+    con "'NoneType' object has no attribute 'write'". Los mandamos a un archivo de registro,
+    que además sirve para diagnosticar errores.
+    """
+    log_dir = config.DATA_DIR / "registro"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / "karaoke.log"
+    if sys.stdout is None or sys.stderr is None:
+        if log_path.exists() and log_path.stat().st_size > 5_000_000:
+            log_path.replace(log_dir / "karaoke.anterior.log")
+        stream = open(log_path, "a", encoding="utf-8", buffering=1, errors="replace")
+        if sys.stdout is None:
+            sys.stdout = stream
+        if sys.stderr is None:
+            sys.stderr = stream
+    return log_path
+
+
 def main() -> int:
+    setup_console_log()
     config.activate_engine_path()
     app = QApplication(sys.argv)
     app.setApplicationName("Karaoke IA")

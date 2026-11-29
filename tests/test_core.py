@@ -179,3 +179,18 @@ def test_ui_smoke(libdir, monkeypatch):
     w.grab().save(str(libdir / "ui.png"))
     w.close()
     L.close()
+
+
+def test_console_log_when_pythonw(tmp_path, monkeypatch):
+    """Con pythonw no hay stdout/stderr: deben ir a un archivo y no romper al escribir."""
+    from karaoke_app import app, config
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "datos")
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    log = app.setup_console_log()
+    print("hola desde la app")
+    sys.stderr.write("aviso\n")
+    sys.stdout.flush()
+    text = log.read_text(encoding="utf-8")
+    assert "hola desde la app" in text and "aviso" in text
