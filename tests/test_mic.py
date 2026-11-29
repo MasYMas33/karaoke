@@ -329,7 +329,8 @@ def test_mic_page_and_karaoke_guide(libdir, monkeypatch):
     ref = w.singing.reference
     assert ref is not None and [n.midi for n in ref.notes][:3] == [57, 60, 62]
     # Beto canta una octava más grave y falla la nota 7,4-7,6 (la canta 3 semitonos alta)
-    an = p.mic_analyzer
+    # Al abrir el audio con la canción, el micro se analiza a la frecuencia de la canción
+    an = p.mic_analyzer = MicAnalyzer(p.samplerate)
     sung = melody_audio(8.6, p.samplerate, shift=-12, wrong=(3,))[int(4.5 * p.samplerate):]
     for i in range(0, len(sung), 512):
         an.push(sung[i:i + 512].astype(np.float32), 4.5 + i / p.samplerate)
@@ -353,7 +354,7 @@ def test_mic_page_and_karaoke_guide(libdir, monkeypatch):
     k.tick()
     res = w.singing.result
     sc = w.singing.scorer
-    diag = (sc.chances if sc else None, w.singing._saved, settings.scoring, p.length, p.position, p.playing)
+    diag = (sc.chances if sc else None, an.sr, len(w.singing.trail), w.singing._saved, settings.scoring, p.length, p.position, p.playing)
     assert res is not None, diag
     assert res.singer == "Beto" and res.rating.score == live.score
     assert w.singing.book.best(song.id)["score"] == live.score
