@@ -50,20 +50,20 @@ Set-Content -Path (Join-Path $Dist "instalado.txt") -Value "Instalado con el ins
 
 # 6. Comprobación: la app importa sin errores (sin PyTorch todavía)
 Push-Location $Dist
-& $py -c "import importlib.util as u, karaoke_app.app, karaoke_app.separation, karaoke_app.engine_setup; assert u.find_spec('julius') and u.find_spec('demucs.apply'); print('Importaciones OK')"
+& $py -c "import importlib.util as u, karaoke_app.app, karaoke_app.separation, karaoke_app.engine_setup, karaoke_app.alignment, karaoke_app.lyrics_search, transformers; assert u.find_spec('julius') and u.find_spec('demucs.apply'); print('Importaciones OK')"
 $code = $LASTEXITCODE
 Pop-Location
 if ($code -ne 0) { throw "La app no importa correctamente" }
 
 # 7. Con -Verificar: instala PyTorch para CPU en una carpeta aparte (no va en el instalador) y
-#    comprueba que Demucs y RoFormer cargan con todas sus dependencias.
+#    comprueba que Demucs, RoFormer y los modelos de letra (transformers) cargan con todas sus dependencias.
 if ($Verificar) {
     $tmpTorch = Join-Path $Build "torch-cpu"
     & $py -m pip install --no-warn-script-location --target $tmpTorch torch --index-url https://download.pytorch.org/whl/cpu
     if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar torch de prueba" }
     # El Python embebido ignora PYTHONPATH (por el archivo ._pth): se añade la ruta desde el código
     Push-Location $Dist
-    & $py -c "import sys; sys.path.insert(0, r'$tmpTorch'); import demucs.pretrained, demucs.apply, julius; from audio_separator.separator import Separator; import audio_separator.separator.architectures.mdxc_separator, audio_separator.separator.uvr_lib_v5.roformer.mel_band_roformer, audio_separator.separator.uvr_lib_v5.roformer.bs_roformer; print('Motor de IA OK')"
+    & $py -c "import sys; sys.path.insert(0, r'$tmpTorch'); import demucs.pretrained, demucs.apply, julius; from audio_separator.separator import Separator; import audio_separator.separator.architectures.mdxc_separator, audio_separator.separator.uvr_lib_v5.roformer.mel_band_roformer, audio_separator.separator.uvr_lib_v5.roformer.bs_roformer; from transformers import Wav2Vec2ForCTC, WhisperForConditionalGeneration, pipeline; import karaoke_app.alignment; print('Motor de IA OK')"
     $code = $LASTEXITCODE
     Pop-Location
     if ($code -ne 0) { throw "Faltan dependencias del motor de IA" }

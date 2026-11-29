@@ -18,6 +18,7 @@ STYLE = """
 QWidget { font-size: 10.5pt; }
 QLabel#songTitle { font-size: 16pt; font-weight: 600; }
 QLabel#stemTitle { font-weight: 600; }
+QLabel#lyricsPreview { background: #111214; border: 1px solid #333; border-radius: 6px; padding: 12px; font-size: 14pt; }
 QLabel#hint { color: #9aa0a6; font-size: 12pt; }
 QPushButton { padding: 6px 12px; }
 QPushButton:checked { background: #b3261e; color: white; }
@@ -84,6 +85,8 @@ def main() -> int:
     settings = config.Settings.load()
     library = Library()
     jobs = JobQueue(library, settings)
+    if engine_installed():
+        jobs.restore()  # retomar la cola que quedó pendiente al cerrar
     window = MainWindow(library, settings, jobs)
     window.show()
     if not engine_installed():

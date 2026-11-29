@@ -36,7 +36,7 @@ set "PY=.venv\Scripts\python.exe"
 %PY% -m pip install --upgrade pip
 
 echo Instalando PyTorch con soporte para tu GPU NVIDIA (unos 3 GB, tarda un rato)...
-%PY% -m pip install torch --index-url https://download.pytorch.org/whl/cu128
+%PY% -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 if errorlevel 1 goto :error
 
 echo Instalando el resto de dependencias...

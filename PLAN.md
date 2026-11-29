@@ -11,7 +11,7 @@ micrófono y soporte ASIO. Toda la IA corre en local en la GPU (NVIDIA RTX 4060,
 | Lenguaje | Python 3.11 | Todas las IAs de audio (Demucs, WhisperX) son de Python; así no hay puentes raros. |
 | Interfaz | PySide6 (Qt 6) | Interfaz nativa de escritorio, rápida, con tema oscuro, arrastrar y soltar y vídeo (QtMultimedia). |
 | Separación de pistas | Demucs v4 (`htdemucs`, opcional `htdemucs_ft`) | La mejor calidad abierta: voz, batería, bajo y otros. Unos 20–40 s por canción en una 4060. |
-| Transcripción y alineado | WhisperX (faster-whisper + wav2vec2) | Tiempos por palabra; multidioma (es, en y ~90 más). Se ejecuta sobre la pista de voz ya separada, que da mucha más precisión. |
+| Transcripción y alineado | Whisper large-v3-turbo + wav2vec2 por idioma (técnica de WhisperX, vía `transformers`) | Tiempos por palabra; multidioma (es, en y ~90 más). Se ejecuta sobre la pista de voz ya separada, que da mucha más precisión. |
 | Búsqueda de letra | LRCLIB (API libre), con más fuentes opcionales | Gratis, sin clave, devuelve letra plana y LRC sincronizado por línea. |
 | Audio en tiempo real | `sounddevice` (PortAudio) con ASIO activado, WASAPI y MME | Permite elegir entrada y salida, incluido ASIO, con baja latencia. |
 | Efectos de micrófono | `pedalboard` (Spotify) | Reverb, eco/delay, ecualizador, compresor, chorus y pitch, en tiempo real. |
@@ -35,7 +35,7 @@ biblioteca/
 
 ## Fases
 
-### Fase 1 – Base y biblioteca ✅ (esta entrega)
+### Fase 1 – Base y biblioteca ✅
 - Importar MP3 y FLAC con el botón o arrastrando archivos a la ventana.
 - Leer etiquetas (título, artista, álbum, duración) y copiar el original a la biblioteca.
 - Cola de trabajos en segundo plano: separación con Demucs en GPU (CUDA), con barra de progreso.
@@ -43,7 +43,10 @@ biblioteca/
 - Biblioteca con búsqueda, estado de cada canción, reintentar y borrar.
 - Reproductor de prueba con volumen y silencio por pista y selector de salida de audio (incluye ASIO).
 
-### Fase 2 – Letra
+### Fase 2 – Letra ✅
+Hecho con la misma técnica que WhisperX (Whisper + alineado forzado con wav2vec2), pero con código
+propio sobre `transformers`, para no arrastrar las versiones fijas de PyTorch que pide WhisperX y
+poder empaquetarlo. Los modelos se descargan desde la app la primera vez, con barra de progreso.
 - Editor de letra: pegarla a mano.
 - Si no hay letra: buscar en LRCLIB por artista, título y duración.
 - Si tampoco aparece: transcribir la pista de voz con WhisperX (sirve de letra base para corregir).
@@ -81,8 +84,8 @@ su código, marca ni diseño. Lo que incorporamos al plan:
 | Modelo **UVR Karaoke** (audio-separator, ONNX en GPU) como alternativa a Demucs: deja los coros en la base instrumental, que suena más a karaoke real | Fase 1.5 (segunda opción de separación) |
 | Caché del análisis por **huella del archivo** (hash): si el archivo no cambia no se vuelve a separar, aunque lo muevas de carpeta | Fase 1 ✅ |
 | **Escanear una carpeta** de música entera y “Analizar todo” en cola | Fase 1 ✅ (arrastrar carpetas) |
-| Importar **LRC / LRC mejorado** si ya lo tienes; si no, LRCLIB; si no, transcripción | Fase 2 |
-| **Editor de letra** dentro de la app | Fase 2 |
+| Importar **LRC / LRC mejorado** si ya lo tienes; si no, LRCLIB; si no, transcripción | Fase 2 ✅ |
+| **Editor de letra** dentro de la app | Fase 2 ✅ |
 | **Guía de tono** en pantalla (gráfica de notas que se desplaza) y **puntuación con estrellas** | Fase 3 |
 | **Perfiles** de cantantes con historial y récords; varios micrófonos a la vez (2–4 cantantes) | Fase 4 |
 | Monitorización del micro con **calibración de latencia** (prueba de pitido) y prueba de grabación | Fase 4 |

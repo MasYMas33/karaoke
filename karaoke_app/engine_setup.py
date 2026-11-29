@@ -109,7 +109,8 @@ class EngineInstallDialog(QDialog):
             f"({APPROX_SIZE}). Se descarga una sola vez y se guarda dentro de la app; "
             "no se instala nada más en tu ordenador.<br><br>"
             "La primera vez que separes una canción también se descargan los modelos de separación "
-            "(unos 2 GB). Todo esto se conserva al instalar versiones nuevas de la app."
+            "(unos 2 GB), y la primera vez que sincronices una letra, el modelo de voz de ese idioma "
+            "(de 0,4 a 1,3 GB). Todo esto se conserva al instalar versiones nuevas de la app."
         )
         self.text.setWordWrap(True)
         layout.addWidget(self.text)

@@ -23,3 +23,5 @@ resampy>=0.4
 pydub
 requests
 onnxruntime
+# Letra: Whisper y wav2vec2 (los modelos se descargan desde la app la primera vez)
+transformers>=4.56

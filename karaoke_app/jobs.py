@@ -1,99 +1,428 @@
-"""Cola de trabajos en segundo plano (separación y, más adelante, letra y sincronización)."""
+"""Cola de trabajos en segundo plano: separación de pistas y letra (buscar + sincronizar).
+
+Un único hilo de trabajo, porque todos los trabajos usan la misma GPU.
+"""
 from __future__ import annotations
 
-import queue
+import json
 import threading
 import traceback
 
 from PySide6.QtCore import QObject, Signal
 
+from . import config
 from . import library as lib
 from .config import Settings
 from .separation import Cancelled, separate
 
+SEPARATE = "separar"
+LYRICS = "letra"        # buscar letra si falta + sincronizar palabra a palabra
+TRANSCRIBE = "transcribir"  # ignorar la letra que haya y transcribir la voz con Whisper
+
+ENGINE_MISSING = "Falta el motor de IA. Descárgalo en Ajustes > Descargar motor de IA."
+
 
 class JobQueue(QObject):
-    progress = Signal(int, float, str)  # song_id, 0..1, mensaje
-    finished = Signal(int)
-    failed = Signal(int, str)
+    progress = Signal(int, str, float, str)  # song_id, tipo, 0..1, mensaje
+    finished = Signal(int, str)
+    queue_changed = Signal()
+    failed = Signal(int, str, str)  # song_id, tipo, mensaje
     status_changed = Signal(int)
+
+    MIN_MATCH = 0.25  # por debajo, la letra encontrada no es la que se canta
 
     def __init__(self, library: lib.Library, settings: Settings):
         super().__init__()
         self.library = library
         self.settings = settings
-        self._queue: "queue.Queue[int | None]" = queue.Queue()
-        self._pending: set[int] = set()
-        self._current: int | None = None
+        # Cola ordenada: el usuario puede reordenarla. El hilo siempre coge el primero.
+        self._order: list[tuple[str, int]] = []
+        self._pending: set[tuple[str, int]] = set()
+        self._cond = threading.Condition()
+        self._stopping = False
+        self._current: tuple[str, int] | None = None
+        self._lyrics_after: set[int] = set()  # "Analizar": letra al terminar de separar aunque no sea automática
         self._cancel = threading.Event()
         self._thread = threading.Thread(target=self._run, name="karaoke-jobs", daemon=True)
         self._thread.start()
 
     @property
     def current(self) -> int | None:
+        return self._current[1] if self._current else None
+
+    @property
+    def current_job(self) -> tuple[str, int] | None:
         return self._current
 
-    def enqueue_separation(self, song_id: int) -> None:
-        if song_id in self._pending or song_id == self._current:
+    def is_busy(self, song_id: int, kind: str | None = None) -> bool:
+        jobs = set(self._pending) | ({self._current} if self._current else set())
+        return any(sid == song_id and (kind is None or k == kind) for k, sid in jobs)
+
+    def _enqueue(self, kind: str, song_id: int, front: bool = False) -> bool:
+        job = (kind, song_id)
+        with self._cond:
+            if job in self._pending or job == self._current:
+                return False
+            self._pending.add(job)
+            if front:
+                self._order.insert(0, job)
+            else:
+                self._order.append(job)
+            self._cond.notify()
+        self._changed()
+        return True
+
+    def enqueue_separation(self, song_id: int, front: bool = False) -> None:
+        if self._enqueue(SEPARATE, song_id, front):
+            self.library.set_status(song_id, lib.QUEUED)
+            self.status_changed.emit(song_id)
+
+    def enqueue_lyrics(self, song_id: int, transcribe: bool = False, front: bool = False) -> None:
+        kind = TRANSCRIBE if transcribe else LYRICS
+        if self.is_busy(song_id, LYRICS) or self.is_busy(song_id, TRANSCRIBE):
             return
-        self._pending.add(song_id)
-        self.library.set_status(song_id, lib.QUEUED)
-        self.status_changed.emit(song_id)
-        self._queue.put(song_id)
+        if self._enqueue(kind, song_id, front):
+            self.library.set_lyrics_status(song_id, lib.LYR_QUEUED)
+            self.status_changed.emit(song_id)
+
+    def enqueue_analysis(self, song_id: int) -> bool:
+        """Analizar una canción entera: separar si hace falta y, justo después, la letra.
+
+        Devuelve True si quedó algo en cola (o ya lo estaba).
+        """
+        if self.is_busy(song_id):
+            return True
+        song = self.library.get(song_id)
+        if song is None:
+            return False
+        if not song.has_stems() or song.status == lib.ERROR:
+            self._lyrics_after.add(song_id)
+            self.enqueue_separation(song_id)
+            return True
+        if song.lyrics_status in (lib.LYR_NONE, lib.LYR_TEXT, lib.LYR_ERROR, lib.LYR_MISSING):
+            self.enqueue_lyrics(song_id)
+            return True
+        return False
+
+    def lyrics_follows(self, song_id: int) -> bool:
+        """True si al terminar de separar esta canción se hará también la letra."""
+        return self.settings.auto_lyrics or song_id in self._lyrics_after
+
+    # ---- orden de la cola ------------------------------------------------
+    def pending_jobs(self) -> list[tuple[str, int]]:
+        with self._cond:
+            return list(self._order)
+
+    def pending_songs(self) -> list[int]:
+        """Canciones en cola, en orden y sin repetir."""
+        seen: list[int] = []
+        for _kind, sid in self.pending_jobs():
+            if sid not in seen:
+                seen.append(sid)
+        return seen
+
+    def move_song(self, song_id: int, new_index: int) -> None:
+        """Mueve todos los trabajos de una canción a la posición `new_index` (en canciones)."""
+        with self._cond:
+            songs: list[int] = []
+            for _k, sid in self._order:
+                if sid not in songs:
+                    songs.append(sid)
+            if song_id not in songs:
+                return
+            songs.remove(song_id)
+            new_index = max(0, min(len(songs), new_index))
+            songs.insert(new_index, song_id)
+            rank = {sid: i for i, sid in enumerate(songs)}
+            self._order.sort(key=lambda job: rank[job[1]])  # estable: respeta separar → letra
+        self._changed()
+
+    def set_song_order(self, song_ids: list[int]) -> None:
+        """Reordena la cola según `song_ids` (las que no aparezcan quedan detrás, en su orden)."""
+        with self._cond:
+            rank = {sid: i for i, sid in enumerate(song_ids)}
+            self._order.sort(key=lambda job: rank.get(job[1], len(rank)))
+        self._changed()
+
+    def queue_position(self, song_id: int) -> int | None:
+        """Posición (1, 2, 3…) de la canción en la cola, o None si no está."""
+        songs = self.pending_songs()
+        return songs.index(song_id) + 1 if song_id in songs else None
+
+    def move_song_by(self, song_id: int, delta: int) -> None:
+        songs = self.pending_songs()
+        if song_id in songs:
+            self.move_song(song_id, songs.index(song_id) + delta)
 
     def cancel(self, song_id: int) -> None:
-        if song_id == self._current:
+        if self._current and self._current[1] == song_id:
             self._cancel.set()
-        elif song_id in self._pending:
-            self._pending.discard(song_id)
-            self.library.set_status(song_id, lib.IMPORTED)
+        with self._cond:
+            self._lyrics_after.discard(song_id)
+            removed = [j for j in self._order if j[1] == song_id]
+            for job in removed:
+                self._pending.discard(job)
+                self._order.remove(job)
+        for job in removed:
+            self._restore(job)
             self.status_changed.emit(song_id)
+        if removed:
+            self._changed()
+
+    def _restore(self, job: tuple[str, int]) -> None:
+        kind, song_id = job
+        song = self.library.get(song_id)
+        if song is None:
+            return
+        if kind == SEPARATE:
+            self.library.set_status(song_id, lib.SEPARATED if song.has_stems() else lib.IMPORTED)
+        else:
+            lyr = song.load_lyrics()
+            status = (lib.LYR_SYNCED if lyr and lyr.is_synced() else
+                      lib.LYR_TEXT if lyr and lyr.lines else lib.LYR_NONE)
+            self.library.set_lyrics_status(song_id, status)
+
+    # ---- cola guardada en disco --------------------------------------------
+    @staticmethod
+    def queue_path():
+        return config.DB_PATH.with_name("cola.json")
+
+    def _changed(self) -> None:
+        self._save()
+        self.queue_changed.emit()
+
+    def _save(self) -> None:
+        """Guarda la cola (con el trabajo en curso delante) para retomarla al volver a abrir la app."""
+        with self._cond:
+            if self._stopping:
+                return  # al cerrar se conserva la cola tal cual estaba
+            jobs = ([self._current] if self._current else []) + list(self._order)
+            data = {"jobs": [[k, sid] for k, sid in jobs], "lyrics_after": sorted(self._lyrics_after)}
+        try:
+            path = self.queue_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            tmp.replace(path)
+        except OSError as exc:
+            print("No se pudo guardar la cola:", exc)
+
+    def restore(self) -> int:
+        """Vuelve a poner en cola lo que quedó pendiente al cerrar. Devuelve cuántas canciones."""
+        try:
+            data = json.loads(self.queue_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0
+        self._lyrics_after |= {int(s) for s in data.get("lyrics_after", [])}
+        songs = set()
+        for kind, sid in data.get("jobs", []):
+            song = self.library.get(int(sid))
+            if song is None:
+                continue
+            if kind == SEPARATE:
+                self.enqueue_separation(song.id)
+            elif kind in (LYRICS, TRANSCRIBE):
+                self.enqueue_lyrics(song.id, transcribe=(kind == TRANSCRIBE))
+            else:
+                continue
+            songs.add(song.id)
+        self._lyrics_after &= songs
+        return len(songs)
 
     def shutdown(self) -> None:
         self._cancel.set()
-        self._queue.put(None)
+        with self._cond:
+            self._stopping = True
+            self._cond.notify_all()
 
+    # ---- hilo de trabajo --------------------------------------------------
     def _run(self) -> None:
         while True:
-            song_id = self._queue.get()
-            if song_id is None:
-                return
-            if song_id not in self._pending:
-                continue  # cancelada mientras esperaba
-            self._pending.discard(song_id)
+            with self._cond:
+                while not self._order and not self._stopping:
+                    self._cond.wait()
+                if self._stopping:
+                    return
+                job = self._order.pop(0)
+                self._current = job  # antes de quitarlo de pendientes: nunca parece "libre" a medias
+                self._pending.discard(job)
+            self._changed()
+            kind, song_id = job
             song = self.library.get(song_id)
             if song is None:
+                self._current = None
+                self._save()
                 continue
-            self._current = song_id
             self._cancel.clear()
-            self.library.set_status(song_id, lib.SEPARATING)
-            self.status_changed.emit(song_id)
-            mode = self.settings.separation_mode
-            model = self.settings.demucs_model
-            label = model if mode == "demucs" else f"RoFormer {mode} + {model}"
             try:
-                separate(
-                    song.original_path,
-                    song.stems_dir,
-                    mode=mode,
-                    model_name=model,
-                    device_pref=self.settings.device,
-                    progress=lambda f, m, sid=song_id: self.progress.emit(sid, f, m),
-                    cancel_event=self._cancel,
-                )
-                self.library.update(song_id, status=lib.SEPARATED, model=label, error="")
-                self.finished.emit(song_id)
-            except Cancelled:
-                self.library.set_status(song_id, lib.IMPORTED)
-            except ImportError as exc:
-                msg = "Falta el motor de IA. Descárgalo en Ajustes > Descargar motor de IA."
-                print(exc)
-                self.library.set_status(song_id, lib.ERROR, msg)
-                self.failed.emit(song_id, msg)
-            except Exception as exc:
-                traceback.print_exc()
-                self.library.set_status(song_id, lib.ERROR, str(exc))
-                self.failed.emit(song_id, str(exc))
+                if kind == SEPARATE:
+                    self._separate(song)
+                else:
+                    self._lyrics(song, force_transcribe=(kind == TRANSCRIBE))
+                self.finished.emit(song_id, kind)
+            except Exception as exc:  # noqa: BLE001 - cualquier fallo se muestra en la interfaz
+                if self._is_cancel(exc):
+                    self._restore(job)
+                else:
+                    msg = ENGINE_MISSING if isinstance(exc, ImportError) else str(exc)
+                    traceback.print_exc()
+                    if kind == SEPARATE:
+                        self.library.set_status(song_id, lib.ERROR, msg)
+                    else:
+                        self.library.set_lyrics_status(song_id, lib.LYR_ERROR, msg)
+                    self.failed.emit(song_id, kind, msg)
             finally:
                 self._current = None
+                self._save()
                 self.status_changed.emit(song_id)
+
+    @staticmethod
+    def _is_cancel(exc: Exception) -> bool:
+        from .alignment import Cancelled as AlignCancelled
+        from .model_store import DownloadCancelled
+
+        return isinstance(exc, (Cancelled, AlignCancelled, DownloadCancelled))
+
+    def _separate(self, song: lib.Song) -> None:
+        song_id = song.id
+        self.library.set_status(song_id, lib.SEPARATING)
+        self.status_changed.emit(song_id)
+        mode = self.settings.separation_mode
+        model = self.settings.demucs_model
+        label = model if mode == "demucs" else f"RoFormer {mode} + {model}"
+        separate(
+            song.original_path,
+            song.stems_dir,
+            mode=mode,
+            model_name=model,
+            device_pref=self.settings.device,
+            progress=lambda f, m: self.progress.emit(song_id, SEPARATE, f, m),
+            cancel_event=self._cancel,
+        )
+        self.library.update(song_id, status=lib.SEPARATED, model=label, error="")
+        wanted = song_id in self._lyrics_after
+        self._lyrics_after.discard(song_id)
+        redo = (lib.LYR_NONE, lib.LYR_TEXT) + ((lib.LYR_MISSING, lib.LYR_ERROR) if wanted else ())
+        if (self.settings.auto_lyrics or wanted) and song.lyrics_status in redo:
+            # Justo a continuación: cada canción queda lista (pistas + letra) antes de pasar a la siguiente
+            self.enqueue_lyrics(song_id, front=True)
+
+    def _lyrics(self, song: lib.Song, force_transcribe: bool = False) -> None:
+        """Conseguir la letra con los menos errores posibles y sincronizarla.
+
+        Orden: la que ya tiene la canción > la del propio archivo (.lrc al lado o etiquetas) >
+        varias candidatas de internet. Si hay pista de voz, todas se comparan con lo que se canta
+        (Whisper) y se queda la que más se parece; si ninguna cuadra, se usa la transcripción.
+        """
+        from . import alignment, lyrics_local, lyrics_search, lyrics_verify
+        from .lyrics import detect_language, from_text, parse_lrc
+
+        song_id = song.id
+        self.library.set_lyrics_status(song_id, lib.LYR_WORKING)
+        self.status_changed.emit(song_id)
+        emit = lambda f, m: self.progress.emit(song_id, LYRICS, f, m)  # noqa: E731
+        span = lambda a, b: (lambda f, m: emit(a + (b - a) * f, m))  # noqa: E731
+
+        st = self.settings
+        stems = song.has_stems()
+        verify = stems and st.verify_lyrics
+        language = song.language
+        transcript = None
+
+        def heard():
+            nonlocal transcript
+            if transcript is None:
+                transcript = alignment.transcribe_vocals(
+                    song.vocals_path, language, st.device, st.whisper_model,
+                    progress=span(0.05, 0.45), cancel_event=self._cancel)
+            return transcript
+
+        lyr = None if force_transcribe else song.load_lyrics()
+        if lyr is not None and not lyr.words:
+            lyr = None
+        if lyr is None and not force_transcribe:
+            lyr = self._find_lyrics(song, verify, heard, emit, lyrics_local, lyrics_search,
+                                    lyrics_verify, parse_lrc, from_text)
+            if lyr is not None:
+                lyr.language = language or lyr.language or detect_language(lyr.text)
+                self.library.save_lyrics(song_id, lyr)
+                self.library.set_lyrics_status(song_id, lib.LYR_WORKING)
+                self.status_changed.emit(song_id)
+        elif lyr is not None and verify and not lyr.has_line_times():
+            # Letra pegada a mano: se comprueba y se usa la voz para saber dónde va cada línea
+            m = lyrics_verify.compare(lyr, heard())
+            lyr.match = m.similarity
+            lyrics_verify.place_lines(lyr, transcript, m)
+
+        if not stems:
+            # Sin la pista de voz no se puede sincronizar: se queda con la letra encontrada
+            status = lib.LYR_TEXT if lyr and lyr.lines else lib.LYR_MISSING
+            self.library.set_lyrics_status(song_id, status,
+                                           "" if lyr else "Separa las pistas para poder transcribir la voz")
+            return
+        if lyr is None and transcript is not None and transcript.words and (st.auto_transcribe or force_transcribe):
+            lyr = transcript
+        if lyr is None and not (st.auto_transcribe or force_transcribe):
+            self.library.set_lyrics_status(song_id, lib.LYR_MISSING, "No se encontró la letra")
+            return
+
+        # Alinear palabra a palabra (transcribiendo antes si sigue sin letra)
+        result = alignment.synchronize(
+            song.vocals_path,
+            lyr,
+            language=language if language else (lyr.language if lyr else ""),
+            device_pref=st.device,
+            progress=span(0.45, 1.0) if transcript is not None else emit,
+            cancel_event=self._cancel,
+            whisper_model=st.whisper_model,
+        )
+        if lyr is not None:
+            result.match = lyr.match
+        self.library.save_lyrics(song_id, result)
+
+    def _find_lyrics(self, song, verify, heard, emit, lyrics_local, lyrics_search, lyrics_verify,
+                     parse_lrc, from_text):
+        """Busca candidatas (archivo y luego internet) y elige la que cuadra con lo que se canta."""
+        from pathlib import Path
+
+        cands: list = []
+        bonus: list[float] = []
+        local = lyrics_local.find_local(song.original_path, Path(song.source_path))
+        if local is not None:
+            cands.append(local)
+            bonus.append(0.05)  # la puso alguien para esta grabación: gana en caso de empate
+        if self.settings.search_online and (verify or local is None):
+            emit(0.0, "Buscando la letra en internet…")
+            try:
+                if verify:
+                    found = lyrics_search.candidates(song.title, song.artist, song.album, song.duration)
+                else:
+                    best = lyrics_search.best_match(song.title, song.artist, song.album, song.duration)
+                    found = [best] if best else []
+            except lyrics_search.SearchError as exc:
+                print("Búsqueda de letra:", exc)
+                found = []
+            for r in found:
+                c = parse_lrc(r.synced, source=r.source) if r.synced else from_text(r.plain, source=r.source)
+                if c.words:
+                    cands.append(c)
+                    bonus.append(0.0)
+        if not cands:
+            if verify and self.settings.auto_transcribe:
+                heard()  # se usará la transcripción
+            return None
+        if not verify:
+            return cands[0]
+
+        tr = heard()
+        idx, m = lyrics_verify.choose(cands, tr, bonus)
+        chosen = cands[idx]
+        is_local = local is not None and idx == 0
+        print(f"Letra: {len(cands)} candidata(s); la mejor coincide un {m.similarity:.0%} con la voz")
+        if m.similarity < self.MIN_MATCH and not is_local and len(tr.words) >= 20:
+            # Ninguna letra de internet se parece a lo que se canta: mejor lo que se oye
+            return None
+        chosen.match = m.similarity
+        if not chosen.has_line_times():
+            lyrics_verify.place_lines(chosen, tr, m)
+        return chosen

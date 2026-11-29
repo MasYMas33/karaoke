@@ -21,6 +21,25 @@ SEPARATING = "separando"
 SEPARATED = "separada"
 ERROR = "error"
 
+# Estado de la letra (columna aparte: una canción puede estar separada y con la letra pendiente)
+LYR_NONE = ""             # todavía no se ha buscado
+LYR_QUEUED = "en_cola"
+LYR_WORKING = "trabajando"
+LYR_TEXT = "texto"        # hay letra pero sin sincronizar palabra a palabra
+LYR_SYNCED = "sincronizada"
+LYR_MISSING = "sin_letra" # no se encontró ni se pudo transcribir
+LYR_ERROR = "error"
+
+LYRICS_LABELS = {
+    LYR_NONE: "—",
+    LYR_QUEUED: "En cola",
+    LYR_WORKING: "Sincronizando…",
+    LYR_TEXT: "Sin sincronizar",
+    LYR_SYNCED: "Sincronizada",
+    LYR_MISSING: "Sin letra",
+    LYR_ERROR: "Error",
+}
+
 STATUS_LABELS = {
     IMPORTED: "Importada",
     QUEUED: "En cola",
@@ -48,9 +67,21 @@ CREATE TABLE IF NOT EXISTS songs (
     lyrics_synced INTEGER NOT NULL DEFAULT 0,
     video_file    TEXT NOT NULL DEFAULT '',
     created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL
+    updated_at    TEXT NOT NULL,
+    lyrics_status TEXT NOT NULL DEFAULT '',
+    lyrics_source TEXT NOT NULL DEFAULT '',
+    lyrics_error  TEXT NOT NULL DEFAULT ''
 );
+-- Archivos de las carpetas de música que el usuario borró de la biblioteca: no se vuelven a añadir
+CREATE TABLE IF NOT EXISTS ignored (path TEXT PRIMARY KEY);
 """
+
+# Columnas añadidas después de la fase 1 (las bibliotecas antiguas se actualizan solas)
+MIGRATIONS = {
+    "lyrics_status": "TEXT NOT NULL DEFAULT ''",
+    "lyrics_source": "TEXT NOT NULL DEFAULT ''",
+    "lyrics_error": "TEXT NOT NULL DEFAULT ''",
+}
 
 
 @dataclass
@@ -73,18 +104,36 @@ class Song:
     video_file: str
     created_at: str
     updated_at: str
+    lyrics_status: str = ""
+    lyrics_source: str = ""
+    lyrics_error: str = ""
 
     @property
     def folder_path(self) -> Path:
         return config.SONGS_DIR / self.folder
 
     @property
+    def linked(self) -> bool:
+        """True si la canción se usa desde su carpeta de música (no se copió a la biblioteca)."""
+        return Path(self.original_file).is_absolute()
+
+    @property
     def original_path(self) -> Path:
-        return self.folder_path / self.original_file
+        p = Path(self.original_file)
+        return p if p.is_absolute() else self.folder_path / p
 
     @property
     def stems_dir(self) -> Path:
         return self.folder_path / "stems"
+
+    @property
+    def vocals_path(self) -> Path:
+        return self.stem_path("vocals")
+
+    def load_lyrics(self):
+        from .lyrics import Lyrics
+
+        return Lyrics.load(self.folder_path) if self.folder else None
 
     def stem_path(self, name: str) -> Path:
         return self.stems_dir / f"{name}.flac"
@@ -116,6 +165,19 @@ def file_hash(path: Path) -> str:
     return h.hexdigest()
 
 
+def quick_hash(path: Path) -> str:
+    """Huella rápida (tamaño + primer y último MB) para escanear carpetas grandes sin leerlo todo."""
+    size = path.stat().st_size
+    h = hashlib.blake2b(digest_size=16)
+    h.update(str(size).encode())
+    with open(path, "rb") as f:
+        h.update(f.read(1 << 20))
+        if size > 2 << 20:
+            f.seek(-(1 << 20), 2)
+            h.update(f.read(1 << 20))
+    return "q:" + h.hexdigest()
+
+
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -127,10 +189,19 @@ class Library:
         self._conn = sqlite3.connect(str(db_path or config.DB_PATH), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(songs)")}
+        for name, decl in MIGRATIONS.items():
+            if name not in cols:
+                self._conn.execute(f"ALTER TABLE songs ADD COLUMN {name} {decl}")
         self._conn.commit()
         # Trabajos que se quedaron a medias al cerrar la app vuelven a "importada"
         self._conn.execute(
             "UPDATE songs SET status=? WHERE status IN (?, ?)", (IMPORTED, QUEUED, SEPARATING)
+        )
+        self._conn.execute(
+            "UPDATE songs SET lyrics_status=CASE WHEN lyrics_synced=1 THEN ? WHEN lyrics_text<>'' THEN ?"
+            " ELSE ? END WHERE lyrics_status IN (?, ?)",
+            (LYR_SYNCED, LYR_TEXT, LYR_NONE, LYR_QUEUED, LYR_WORKING),
         )
         self._conn.commit()
 
@@ -139,9 +210,9 @@ class Library:
         sql = "SELECT * FROM songs"
         args: tuple = ()
         if search:
-            sql += " WHERE title LIKE ? OR artist LIKE ? OR album LIKE ?"
+            sql += " WHERE title LIKE ? OR artist LIKE ? OR album LIKE ? OR lyrics_text LIKE ?"
             like = f"%{search}%"
-            args = (like, like, like)
+            args = (like, like, like, like)
         sql += " ORDER BY artist COLLATE NOCASE, title COLLATE NOCASE"
         with self._lock:
             rows = self._conn.execute(sql, args).fetchall()
@@ -152,20 +223,44 @@ class Library:
             row = self._conn.execute("SELECT * FROM songs WHERE id=?", (song_id,)).fetchone()
         return Song(**dict(row)) if row else None
 
+    def known_sources(self) -> set[str]:
+        """Rutas ya conocidas: canciones de la biblioteca y archivos borrados a propósito."""
+        with self._lock:
+            known = {r[0] for r in self._conn.execute("SELECT source_path FROM songs")}
+            known |= {r[0] for r in self._conn.execute("SELECT path FROM ignored")}
+        return known
+
+    def find_by_source(self, source: Path) -> Song | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM songs WHERE source_path=?",
+                                     (str(Path(source).resolve()),)).fetchone()
+        return Song(**dict(row)) if row else None
+
     def find_by_hash(self, digest: str) -> Song | None:
         with self._lock:
             row = self._conn.execute("SELECT * FROM songs WHERE file_hash=?", (digest,)).fetchone()
         return Song(**dict(row)) if row else None
 
     # ---- cambios ---------------------------------------------------------
-    def import_file(self, source: Path) -> Song:
-        """Copia el archivo a la biblioteca y crea la entrada. Si ya existe, la devuelve."""
+    def import_file(self, source: Path, link: bool = False) -> Song:
+        """Añade una canción a la biblioteca. Si ya existe, devuelve la que había.
+
+        link=False copia el archivo dentro de la biblioteca (importar archivos sueltos).
+        link=True la usa desde donde está, sin copiarla (carpetas de música).
+        """
         source = Path(source)
         if source.suffix.lower() not in config.SUPPORTED_EXTENSIONS:
             raise ValueError(f"Formato no soportado: {source.suffix} (usa MP3 o FLAC)")
         if not source.is_file():
             raise FileNotFoundError(str(source))
-        digest = file_hash(source)
+        if not link:  # importarla a mano anula un borrado anterior
+            with self._lock:
+                self._conn.execute("DELETE FROM ignored WHERE path=?", (str(source.resolve()),))
+                self._conn.commit()
+        existing = self.find_by_source(source)
+        if existing:
+            return existing
+        digest = quick_hash(source)
         existing = self.find_by_hash(digest)
         if existing:
             return existing
@@ -181,11 +276,12 @@ class Library:
             )
             song_id = cur.lastrowid
             folder = f"{song_id:04d}_{slugify(f'{meta.artist} {meta.title}')}"
-            original = f"original{source.suffix.lower()}"
+            original = str(source.resolve()) if link else f"original{source.suffix.lower()}"
             dest = config.SONGS_DIR / folder
             try:
                 dest.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, dest / original)
+                if not link:
+                    shutil.copy2(source, dest / original)
             except OSError:
                 self._conn.execute("DELETE FROM songs WHERE id=?", (song_id,))
                 self._conn.commit()
@@ -195,6 +291,34 @@ class Library:
             )
             self._conn.commit()
         return self.get(song_id)
+
+    def scan_folder(self, folder: Path, progress=None, cancel=None) -> tuple[list[int], list[str]]:
+        """Busca MP3 y FLAC dentro de `folder` (y subcarpetas) y añade los nuevos sin copiarlos.
+
+        Devuelve (ids añadidos, errores). progress(hechos, total, nombre) se llama por archivo.
+        """
+        folder = Path(folder)
+        known = self.known_sources()
+        files = sorted(p for p in folder.rglob("*")
+                       if p.suffix.lower() in config.SUPPORTED_EXTENSIONS and p.is_file())
+        new = [p for p in files if str(p.resolve()) not in known]
+        added: list[int] = []
+        errors: list[str] = []
+        for i, path in enumerate(new):
+            if cancel is not None and cancel():
+                break
+            if progress:
+                progress(i, len(new), path.name)
+            try:
+                before = self.find_by_hash(quick_hash(path))
+                song = self.import_file(path, link=True)
+                if before is None:
+                    added.append(song.id)
+            except Exception as exc:  # archivo corrupto, sin permisos…
+                errors.append(f"{path.name}: {exc}")
+        if progress:
+            progress(len(new), len(new), "")
+        return added, errors
 
     def update(self, song_id: int, **fields) -> None:
         if not fields:
@@ -208,6 +332,25 @@ class Library:
     def set_status(self, song_id: int, status: str, error: str = "") -> None:
         self.update(song_id, status=status, error=error)
 
+    def set_lyrics_status(self, song_id: int, status: str, error: str = "") -> None:
+        self.update(song_id, lyrics_status=status, lyrics_error=error)
+
+    def save_lyrics(self, song_id: int, lyrics) -> None:
+        """Guarda la letra en lyrics.json y su resumen en la base de datos."""
+        song = self.get(song_id)
+        if song is None:
+            return
+        if lyrics is None or not lyrics.lines:
+            (song.folder_path / "lyrics.json").unlink(missing_ok=True)
+            self.update(song_id, lyrics_text="", lyrics_synced=0, language="", lyrics_source="",
+                        lyrics_status=LYR_NONE, lyrics_error="")
+            return
+        lyrics.save(song.folder_path)
+        synced = lyrics.is_synced()
+        self.update(song_id, lyrics_text=lyrics.text, lyrics_synced=int(synced),
+                    language=lyrics.language, lyrics_source=lyrics.source,
+                    lyrics_status=LYR_SYNCED if synced else LYR_TEXT, lyrics_error="")
+
     def delete(self, song_id: int) -> None:
         song = self.get(song_id)
         if not song:
@@ -215,8 +358,11 @@ class Library:
         with self._lock:
             self._conn.execute("DELETE FROM songs WHERE id=?", (song_id,))
             self._conn.commit()
+            if song.linked:
+                self._conn.execute("INSERT OR IGNORE INTO ignored (path) VALUES (?)", (song.source_path,))
+                self._conn.commit()
         if song.folder:
-            shutil.rmtree(song.folder_path, ignore_errors=True)
+            shutil.rmtree(song.folder_path, ignore_errors=True)  # en canciones enlazadas no está el original
 
     def close(self) -> None:
         with self._lock:
