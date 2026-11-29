@@ -75,6 +75,12 @@ QFrame#queueBox QListWidget::item:selected { background: #3a2536; color: white; 
 QLabel#queueTitle { font-size: 13pt; font-weight: 700; }
 QProgressBar#totalBar { background: #2f3136; border-radius: 4px; }
 QProgressBar#totalBar::chunk { background: #5fd38d; border-radius: 4px; }
+QLabel#markCount { color: #ff7ac8; font-weight: 600; }
+QTableWidget#library::indicator, QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #6b6f76;
+    border-radius: 4px; background: #17181b; }
+QTableWidget#library::indicator:checked, QCheckBox::indicator:checked { background: #e85fb6; border-color: #e85fb6;
+    image: none; }
+QCheckBox::indicator:indeterminate { background: #7a3a66; border-color: #e85fb6; }
 QLabel#eta { font-size: 10.5pt; }
 QLabel#queueNow { background: #222327; border-radius: 8px; padding: 10px; }
 

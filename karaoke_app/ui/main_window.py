@@ -304,11 +304,11 @@ class MainWindow(QMainWindow):
                                  "Copia archivos MP3 o FLAC sueltos a la biblioteca", QKeySequence.Open)
         self.act_folders = action("Carpetas de música…", self.open_folders,
                                   "Elige carpetas para que sus canciones aparezcan en la biblioteca")
-        self.act_analyze = action("Analizar", self.analyze_selected,
-                                  "Pone las canciones seleccionadas al final de la cola: separa las pistas "
-                                  "y sincroniza la letra", QKeySequence("Ctrl+Return"))
-        self.act_analyze_next = action("Analizar a continuación", lambda: self.analyze_selected(first=True),
-                                       "Pone las canciones seleccionadas las primeras de la cola")
+        self.act_analyze = action("Añadir a la cola", self.analyze_selected,
+                                  "Pone las canciones marcadas (o las seleccionadas) al final de la cola: "
+                                  "separa las pistas y sincroniza la letra", QKeySequence("Ctrl+Return"))
+        self.act_analyze_next = action("Analizar primero", lambda: self.analyze_selected(first=True),
+                                       "Pone las canciones marcadas (o las seleccionadas) las primeras de la cola")
         self.act_analyze_all = action("Analizar todo lo pendiente", self.analyze_pending,
                                       "Pone en cola todas las canciones sin analizar, en el orden de la tabla")
         self.act_separate = action("Volver a separar pistas", self.separate_selected,
@@ -417,7 +417,25 @@ class MainWindow(QMainWindow):
         v.addLayout(row)
 
         actions = QHBoxLayout()
-        self.btn_analyze = QPushButton("Analizar selección")
+        self.mark_all = QCheckBox("Marcar todas")
+        self.mark_all.setToolTip("Marca o desmarca todas las canciones de la lista. "
+                                 "Con Mayúsculas + clic en una casilla marcas un tramo entero.")
+        self.mark_all.setTristate(False)
+        self.mark_all.clicked.connect(lambda _c: self._toggle_all_marks())
+        self.mark_label = QLabel("")
+        self.mark_label.setObjectName("markCount")
+        self.btn_unmark = QPushButton("Desmarcar")
+        self.btn_unmark.clicked.connect(self.clear_marks)
+        self.btn_unmark.hide()
+        marks = QHBoxLayout()
+        marks.addWidget(self.mark_all)
+        marks.addWidget(self.mark_label)
+        marks.addWidget(self.btn_unmark)
+        marks.addStretch(1)
+        self.btn_analyze_next = QPushButton("Analizar primero")
+        self.btn_analyze_next.setToolTip(self.act_analyze_next.toolTip())
+        self.btn_analyze_next.clicked.connect(self.act_analyze_next.trigger)
+        self.btn_analyze = QPushButton("Añadir a la cola")
         self.btn_analyze.setObjectName("primary")
         self.btn_analyze.setToolTip(self.act_analyze.toolTip())
         self.btn_analyze.clicked.connect(self.act_analyze.trigger)
@@ -431,10 +449,12 @@ class MainWindow(QMainWindow):
             more.addSeparator() if act is None else more.addAction(act)
         self.btn_more.setMenu(more)
         actions.addWidget(self.btn_analyze)
+        actions.addWidget(self.btn_analyze_next)
         actions.addWidget(self.btn_analyze_all)
-        actions.addWidget(self.btn_more)
         actions.addStretch(1)
+        marks.addWidget(self.btn_more)
         v.addLayout(actions)
+        v.addLayout(marks)
 
         self.empty_hint = QLabel(
             "Tu biblioteca está vacía.\n\nPulsa “Carpetas de música…” a la izquierda para elegir dónde "
@@ -462,6 +482,9 @@ class MainWindow(QMainWindow):
         for col in (2, 3, 4):
             hh.setSectionResizeMode(col, QHeaderView.ResizeToContents)
         self.table.itemSelectionChanged.connect(self._on_selection)
+        self.marked: set[int] = set()
+        self._last_marked_row: int | None = None
+        self.table.itemChanged.connect(self._mark_changed)
         self.table.doubleClicked.connect(lambda _i: self._open_song(play=True))
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._table_menu)
@@ -631,7 +654,7 @@ class MainWindow(QMainWindow):
             return
         self.library_view = view
         self.page_title.setText("Analizadas" if view == "ready" else "Por analizar")
-        for b in (self.btn_analyze, self.btn_analyze_all):
+        for b in (self.btn_analyze, self.btn_analyze_all, self.btn_analyze_next):
             b.setVisible(view == "todo")
         self.status_filter.blockSignals(True)
         self.status_filter.clear()
@@ -663,6 +686,7 @@ class MainWindow(QMainWindow):
         self.nav_ready.setText(f"Analizadas   {ready_n}" if ready_n else "Analizadas")
         in_view = todo_n if self.library_view == "todo" else ready_n
         songs = [s for s in self.library.all_songs(self.search.text().strip()) if self._passes_filter(s)]
+        self.table.blockSignals(True)  # no confundir el relleno con marcar casillas
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(songs))
         for row, song in enumerate(songs):
@@ -671,6 +695,9 @@ class MainWindow(QMainWindow):
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setData(Qt.UserRole, song.id)
+                if col == 0:
+                    item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                    item.setCheckState(Qt.Checked if song.id in self.marked else Qt.Unchecked)
                 if col == 2:
                     item.setData(Qt.UserRole + 1, song.duration)
                 color = self._state_color(song, col)
@@ -682,6 +709,8 @@ class MainWindow(QMainWindow):
                     item.setToolTip(song.lyrics_error)
                 self.table.setItem(row, col, item)
         self.table.setSortingEnabled(True)
+        self.table.blockSignals(False)
+        self.marked &= {s.id for s in everything}
         filtering = bool(self.search.text()) or bool(self.status_filter.currentData())
         self.count_label.setText(f"{len(songs)} de {in_view} canciones" if filtering else
                                  f"{in_view} canción" if in_view == 1 else f"{in_view} canciones")
@@ -697,9 +726,14 @@ class MainWindow(QMainWindow):
         self.empty_hint.setText(hint)
         self.empty_hint.setVisible(not has_any)
         self.table.setVisible(has_any)
+        from PySide6.QtCore import QItemSelectionModel
+
+        sel_model = self.table.selectionModel()
         for row in range(self.table.rowCount()):
             if self.table.item(row, 0).data(Qt.UserRole) in selected:
-                self.table.selectRow(row)
+                sel_model.select(self.table.model().index(row, 0),
+                                 QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        self._update_mark_bar()
         self._update_detail()
 
     @staticmethod
@@ -753,8 +787,78 @@ class MainWindow(QMainWindow):
         rows = {i.row() for i in self.table.selectedItems()}
         return [self.table.item(r, 0).data(Qt.UserRole) for r in sorted(rows)]
 
+    # ---- marcar varias canciones ------------------------------------------
+    def marked_ids(self) -> list[int]:
+        """Canciones marcadas con la casilla, en el orden en que se ven en la tabla."""
+        rows = [self.table.item(r, 0) for r in range(self.table.rowCount())]
+        visible = [it.data(Qt.UserRole) for it in rows if it]
+        return [sid for sid in visible if sid in self.marked]
+
+    def target_ids(self) -> list[int]:
+        """Sobre qué canciones actúan los botones: las marcadas o, si no hay, las seleccionadas."""
+        return self.marked_ids() or self.selected_ids()
+
+    def set_marked(self, ids, on: bool = True) -> None:
+        ids = set(ids)
+        self.marked = (self.marked | ids) if on else (self.marked - ids)
+        self._apply_marks()
+
+    def clear_marks(self) -> None:
+        self.marked.clear()
+        self._apply_marks()
+
+    def _apply_marks(self) -> None:
+        self.table.blockSignals(True)
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, 0)
+            if it:
+                it.setCheckState(Qt.Checked if it.data(Qt.UserRole) in self.marked else Qt.Unchecked)
+        self.table.blockSignals(False)
+        self._update_mark_bar()
+
+    def _mark_changed(self, item) -> None:
+        if item.column() != 0:
+            return
+        sid = item.data(Qt.UserRole)
+        on = item.checkState() == Qt.Checked
+        from PySide6.QtWidgets import QApplication
+
+        if QApplication.keyboardModifiers() & Qt.ShiftModifier and self._last_marked_row is not None:
+            # Mayúsculas + clic: marcar (o desmarcar) todo el tramo desde la última casilla
+            a, b = sorted((self._last_marked_row, item.row()))
+            ids = [self.table.item(r, 0).data(Qt.UserRole) for r in range(a, b + 1)]
+            self.set_marked(ids, on)
+        else:
+            self.marked = (self.marked | {sid}) if on else (self.marked - {sid})
+            self._update_mark_bar()
+        self._last_marked_row = item.row()
+
+    def _toggle_all_marks(self) -> None:
+        visible = [self.table.item(r, 0).data(Qt.UserRole) for r in range(self.table.rowCount())]
+        all_on = bool(visible) and all(sid in self.marked for sid in visible)
+        self.set_marked(visible, not all_on)
+
+    def _update_mark_bar(self) -> None:
+        visible = [self.table.item(r, 0).data(Qt.UserRole) for r in range(self.table.rowCount())]
+        n_marked = sum(1 for sid in visible if sid in self.marked)
+        self.mark_all.blockSignals(True)
+        self.mark_all.setCheckState(Qt.Unchecked if n_marked == 0 else
+                                    Qt.Checked if n_marked == len(visible) else Qt.PartiallyChecked)
+        self.mark_all.blockSignals(False)
+        self.mark_all.setEnabled(bool(visible))
+        self.mark_label.setText(f"{n_marked} marcada" if n_marked == 1 else
+                                f"{n_marked} marcadas" if n_marked else "")
+        self.btn_unmark.setVisible(n_marked > 0)
+        if n_marked:
+            self.btn_analyze.setText(f"Añadir {n_marked} a la cola")
+            self.btn_analyze_next.setText("Analizarlas primero")
+        else:
+            self.btn_analyze.setText("Añadir a la cola")
+            self.btn_analyze_next.setText("Analizar primero")
+        self.btn_analyze_next.setVisible(self.library_view == "todo")
+
     def _table_menu(self, pos) -> None:
-        if not self.selected_ids():
+        if not self.target_ids():
             return
         menu = QMenu(self)
         for act in (self.act_analyze, self.act_analyze_next, None, self.act_separate, self.act_lyrics,
@@ -774,11 +878,14 @@ class MainWindow(QMainWindow):
         return len(queued)
 
     def analyze_selected(self, first: bool = False) -> None:
-        ids = self.selected_ids()
+        ids = self.target_ids()
         if not ids:
-            self.statusBar().showMessage("Selecciona primero las canciones que quieres analizar.", 6000)
+            self.statusBar().showMessage("Marca primero las casillas de las canciones que quieres analizar.", 6000)
             return
         n = self.analyze_songs(ids, first=first)
+        if n:
+            self.set_marked(ids, False)  # ya están en la cola
+            self.statusBar().showMessage(f"{n} canción(es) añadida(s) a la cola.", 6000)
         if n == 0:
             self.statusBar().showMessage("Esas canciones ya están analizadas (pistas y letra sincronizada).", 6000)
 
@@ -859,14 +966,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Algunos archivos no se importaron", "\n".join(errors[:20]))
 
     def separate_selected(self) -> None:
-        for sid in self.selected_ids():
+        for sid in self.target_ids():
             song = self.library.get(sid)
             if song and song.status not in (lib.QUEUED, lib.SEPARATING):
                 self.jobs.enqueue_separation(sid)
         self.refresh()
 
     def lyrics_selected(self) -> None:
-        for sid in self.selected_ids():
+        for sid in self.target_ids():
             song = self.library.get(sid)
             if song and song.status not in (lib.SEPARATED,) and not song.has_stems():
                 # Sin pistas todavía: primero separar (la letra se busca sola al terminar)
@@ -882,12 +989,12 @@ class MainWindow(QMainWindow):
             self.refresh()
 
     def cancel_selected(self) -> None:
-        for sid in self.selected_ids():
+        for sid in self.target_ids():
             self.jobs.cancel(sid)
         self.refresh()
 
     def delete_selected(self) -> None:
-        ids = self.selected_ids()
+        ids = self.target_ids()
         if not ids:
             return
         names = [self.library.get(i).display_name for i in ids if self.library.get(i)]

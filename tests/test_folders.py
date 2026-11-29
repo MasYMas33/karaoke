@@ -301,3 +301,48 @@ def test_library_split_todo_and_ready(libdir):
     assert "faltan" in w.queue_panel.eta.text()
     w.close()
     L.close()
+
+
+def test_mark_several_songs_and_add_to_queue(libdir):
+    """Casillas para marcar varias canciones y añadirlas a la cola de una vez."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    from karaoke_app import config
+    from karaoke_app import library as lib
+    from karaoke_app.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    L = lib.Library()
+    for i, n in enumerate(["Uno", "Dos", "Tres", "Cuatro"]):
+        L.import_file(make_song(libdir / f"A{i} - {n}.flac", seconds=2 + i))
+    q = _stopped_queue(L)
+    w = MainWindow(L, config.Settings(), q)
+    w.show()
+    app.processEvents()
+    row_of = lambda t: next(r for r in range(w.table.rowCount()) if w.table.item(r, 0).text() == t)  # noqa: E731
+    # Marcar dos casillas a mano
+    for t in ("Dos", "Cuatro"):
+        w.table.item(row_of(t), 0).setCheckState(Qt.Checked)
+    assert w.mark_label.text() == "2 marcadas"
+    assert w.btn_analyze.text() == "Añadir 2 a la cola"
+    assert w.mark_all.checkState() == Qt.PartiallyChecked
+    # Los botones actúan sobre las marcadas aunque haya otra fila seleccionada
+    w.table.selectRow(row_of("Uno"))
+    w.btn_analyze.click()
+    app.processEvents()
+    queued = [L.get(s).title for s in q.pending_songs()]
+    assert queued == ["Dos", "Cuatro"]
+    assert w.mark_label.text() == "" and not w.btn_unmark.isVisible()  # se desmarcan al añadirlas
+    # "Marcar todas" y luego "Analizarlas primero"
+    w.mark_all.click()
+    assert w.mark_label.text() == "4 marcadas"
+    w.mark_all.click()
+    assert w.mark_label.text() == ""
+    w.table.item(row_of("Tres"), 0).setCheckState(Qt.Checked)
+    w.btn_analyze_next.click()
+    app.processEvents()
+    assert [L.get(s).title for s in q.pending_songs()] == ["Tres", "Dos", "Cuatro"]
+    w.close()
+    L.close()
