@@ -281,6 +281,7 @@ class MicAnalyzer:
         self.buf_time: float | None = None   # instante de la canción de buf[0]
         self.last_midi = float("nan")
         self.last_level = 0.0
+        self.rate = 1.0   # segundos de canción por segundo real (velocidad cambiada en la fase 5)
 
     def push(self, samples: np.ndarray, song_time: float | None) -> None:
         self.queue.append((np.array(samples, dtype=np.float32, copy=True), song_time))
@@ -294,7 +295,8 @@ class MicAnalyzer:
                 self.buf_time = None
                 self._live_only(samples)
                 continue
-            expected = None if self.buf_time is None else self.buf_time + len(self.buf) / self.sr
+            k = self.rate / self.sr  # segundos de canción por muestra
+            expected = None if self.buf_time is None else self.buf_time + len(self.buf) * k
             if expected is None or abs(expected - t) > 0.05:  # salto (seek, pausa): empezar de nuevo
                 self.buf = np.zeros(0)
                 self.buf_time = t
@@ -303,11 +305,11 @@ class MicAnalyzer:
             if n:
                 frames = _frames(self.buf, self.size, self.hop)[:n]
                 midi = self._pitch(frames)
-                times = self.buf_time + (np.arange(n) * self.hop + self.size / 2) / self.sr
+                times = self.buf_time + (np.arange(n) * self.hop + self.size / 2) * k
                 out.extend(zip(times.tolist(), midi.tolist()))
                 cut = n * self.hop
                 self.buf = self.buf[cut:]
-                self.buf_time += cut / self.sr
+                self.buf_time += cut * k
         return out
 
     def _live_only(self, samples: np.ndarray) -> None:

@@ -31,6 +31,12 @@ def activate_engine_path() -> None:
 
 
 SUPPORTED_EXTENSIONS = {".mp3", ".flac"}
+VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".wmv", ".mpg", ".mpeg"}
+VIDEO_MODES = {
+    "cancion": "Vídeo de la canción si lo tiene; si no, vídeos de fondo",
+    "fondo": "Siempre vídeos de fondo",
+    "animado": "Fondo animado (sin vídeo)",
+}
 # "backing" (coros) solo existe con los modelos RoFormer Karaoke; las otras cuatro siempre.
 STEM_NAMES = ["vocals", "backing", "drums", "bass", "other"]
 REQUIRED_STEMS = ["vocals", "drums", "bass", "other"]
@@ -88,6 +94,9 @@ class Settings:
     mix_presets: dict = field(default_factory=dict)  # mezclas propias: nombre -> {pista: volumen}
     karaoke_text_size: float = 1.0  # tamaño de la letra en la pantalla de karaoke (0.6..1.8)
     karaoke_screen: str = ""        # nombre de la pantalla donde se abrió el karaoke la última vez
+    video_mode: str = "cancion"     # ver VIDEO_MODES
+    video_folder: str = ""          # carpeta con vídeos de fondo (se ponen en bucle, al azar)
+    video_dim: float = 0.45         # cuánto se oscurece el vídeo para que se lea la letra (0..0.8)
     auto_lyrics: bool = True      # al terminar de separar, buscar y sincronizar la letra
     search_online: bool = True    # buscar la letra en LRCLIB / lyrics.ovh
     auto_transcribe: bool = True  # si no aparece, transcribirla de la voz con Whisper

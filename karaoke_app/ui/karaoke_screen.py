@@ -9,11 +9,16 @@ completa, mientras la ventana principal sigue en el portátil. Se maneja con el 
     M        mezclador               N      siguiente turno
     T        guía de tono sí / no    E      siguiente efecto del micro
     Ctrl M   micrófono sí / no
+    Ctrl ↑ / Ctrl ↓  subir / bajar medio tono     Ctrl ← / Ctrl →  más despacio / más deprisa
+    Ctrl 0   tono y velocidad originales
+    V        vídeo sí / no           B      otro vídeo de fondo
+    [ / ]    retrasar / adelantar el vídeo de la canción
     F11 / F  pantalla completa       P      llevar a la otra pantalla
     Ctrl + / Ctrl −  tamaño de la letra       Esc  salir de pantalla completa / cerrar
 """
 from __future__ import annotations
 
+import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
@@ -43,6 +48,8 @@ from ..karaoke_timeline import (
 from ..lyrics import CHAR_LANGUAGES
 from ..pitch import note_name
 from ..scoring import fold
+from .. import transform
+from ..video import VideoBackground
 from .mixer import MixerPanel
 
 ACCENT = QColor(255, 110, 199)       # parte ya cantada
@@ -52,8 +59,8 @@ TEXT_NEXT = QColor(255, 255, 255, 165)
 MUTED = QColor(190, 180, 200)
 SHADOW = QColor(0, 0, 0, 170)
 NEXT_TURN_DELAY = 10.0  # segundos entre una canción y el siguiente turno
-HINTS = ("Espacio pausa · G voz guía · +/− volumen voz · ←/→ 5 s · M mezclador · N siguiente turno · "
-         "T guía de tono · E efecto del micro · F11 pantalla completa · P otra pantalla · Esc salir")
+HINTS = ("Espacio pausa · G voz guía · ←/→ 5 s · M mezclador · N siguiente turno · T guía de tono · "
+         "Ctrl+↑/↓ tono · Ctrl+←/→ velocidad · V vídeo · F11 pantalla completa · clic derecho: todo")
 HIT = QColor(110, 235, 150)          # tono acertado
 MISS = QColor(255, 255, 255, 200)    # tono fuera
 NOTE_BAR = QColor(255, 255, 255, 85)
@@ -105,6 +112,13 @@ class KaraokeCanvas(QWidget):
         self.session = None        # SingSession (micrófono, tono y puntuación)
         self.show_guide = True
         self.mic_on = False
+        # Fondo (fase 5)
+        self.video_image = None    # QImage del vídeo para este fotograma (None: fondo animado)
+        self.video_dim = 0.45
+        self.level = 0.0           # volumen de la música (el fondo animado late con él)
+        self.tone_text = ""        # «Tono +2 · Velocidad 90 %» si no es el original
+        self.tone_status = ""      # «Preparando…» mientras se procesa
+        self._glow = 0.0
 
     # ---- utilidades de dibujo ---------------------------------------------
     def _text(self, p: QPainter, rect: QRectF, text: str, font: QFont, color: QColor,
@@ -141,14 +155,46 @@ class KaraokeCanvas(QWidget):
 
     def _background(self, p: QPainter) -> None:
         w, h = self.width(), self.height()
+        img = self.video_image
+        if img is not None and not img.isNull():
+            self._video_background(p, img, w, h)
+            return
         g = QLinearGradient(0, 0, 0, h)
         g.setColorAt(0, QColor(22, 14, 34))
         g.setColorAt(1, QColor(10, 8, 16))
         p.fillRect(self.rect(), g)
-        glow = QRadialGradient(QPointF(w * 0.5, h * 0.55), max(w, h) * 0.6)
-        glow.setColorAt(0, QColor(120, 40, 110, 70))
-        glow.setColorAt(1, QColor(0, 0, 0, 0))
-        p.fillRect(self.rect(), glow)
+        # Fondo animado: luces que se mueven despacio y laten con la música
+        self._glow = self._glow * 0.85 + min(1.0, self.level * 1.4) * 0.15
+        now = time.monotonic()
+        lights = ((QColor(150, 50, 140), 0.11, 0.0, 0.62), (QColor(70, 60, 180), 0.07, 2.1, 0.5),
+                  (QColor(200, 70, 110), 0.05, 4.2, 0.42))
+        for color, speed, phase, size in lights:
+            x = w * (0.5 + 0.32 * math.sin(now * speed * 2 * math.pi / 3 + phase))
+            y = h * (0.55 + 0.22 * math.cos(now * speed * 2 * math.pi / 4 + phase * 1.3))
+            glow = QRadialGradient(QPointF(x, y), max(w, h) * size * (0.9 + 0.25 * self._glow))
+            c = QColor(color)
+            c.setAlpha(int(45 + 70 * self._glow))
+            glow.setColorAt(0, c)
+            glow.setColorAt(1, QColor(0, 0, 0, 0))
+            p.fillRect(self.rect(), glow)
+
+    def _video_background(self, p: QPainter, img, w: float, h: float) -> None:
+        """El vídeo llenando la pantalla (recortando lo que sobre) y oscurecido para leer la letra."""
+        p.fillRect(self.rect(), QColor(0, 0, 0))
+        iw, ih = img.width(), img.height()
+        scale = max(w / iw, h / ih)
+        sw, sh = w / scale, h / scale
+        src = QRectF((iw - sw) / 2, (ih - sh) / 2, sw, sh)
+        p.save()
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.drawImage(QRectF(0, 0, w, h), img, src)
+        p.restore()
+        p.fillRect(self.rect(), QColor(0, 0, 0, int(255 * max(0.0, min(0.85, self.video_dim)))))
+        # Más oscuro donde va la letra (parte de abajo) para que siempre se lea
+        g = QLinearGradient(0, h * 0.35, 0, h)
+        g.setColorAt(0, QColor(0, 0, 0, 0))
+        g.setColorAt(1, QColor(0, 0, 0, 120))
+        p.fillRect(self.rect(), g)
 
     # ---- dibujo ----------------------------------------------------------
     def paintEvent(self, _event):
@@ -322,6 +368,11 @@ class KaraokeCanvas(QWidget):
         right = f"{fmt_secs(self.t)} / {fmt_secs(self.duration)}"
         self._text(p, QRectF(w * 0.6, h * 0.03, w * 0.4 - pad, fm.height()), right, small_f, MUTED,
                    Qt.AlignRight | Qt.AlignVCenter)
+        if self.tone_text or self.tone_status:
+            f = _font(h * 0.022)
+            text = self.tone_status or self.tone_text
+            self._pill(p, QPointF(w / 2, h * 0.03 + fm.height() * 0.5), text, f,
+                       QColor(70, 60, 180, 190) if not self.tone_status else QColor(0, 0, 0, 150), TEXT)
         if self.singer:
             f = _font(h * 0.026)
             tw = QFontMetricsF(f).horizontalAdvance(f"Canta: {self.singer}")
@@ -536,6 +587,10 @@ class KaraokeWindow(QWidget):
         self._last_mouse = time.monotonic()
         self._opened = time.monotonic()
 
+        self.video = VideoBackground(host.settings)
+        self._song = None
+        self._song_checked = 0.0
+
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.setInterval(16)
@@ -592,6 +647,7 @@ class KaraokeWindow(QWidget):
 
     def closeEvent(self, event):
         self.timer.stop()
+        self.video.reset()  # se vuelve a elegir al abrir otra vez
         self._next_deadline = None
         self.setCursor(Qt.ArrowCursor)
         self.closed.emit()
@@ -646,6 +702,7 @@ class KaraokeWindow(QWidget):
         c.upcoming = [(t.singer, self._label(t.song_id)) for t in host.turns.turns[:5]]
         c.t = player.heard_time
         c.duration = player.duration
+        self._update_background(c)
         c.paused = not player.playing
         c.finished = bool(player.length) and player.position >= player.length and not player.playing
         c.state = self.timeline.state(c.t) if self.timeline else None
@@ -675,6 +732,22 @@ class KaraokeWindow(QWidget):
             self.mixer.update_meters()
         c.update()
 
+    def _update_background(self, c: KaraokeCanvas) -> None:
+        now = time.monotonic()
+        if now - self._song_checked > 0.5:  # la ficha puede cambiar (vídeo, sincronía)
+            self._song_checked = now
+            self._song = self.host.loaded_song()
+            self.video.set_song(self._song)
+        song = self._song
+        offset = float(song.video_offset or 0.0) if song is not None else 0.0
+        c.video_image = self.video.frame(c.t, offset)
+        c.video_dim = float(self.host.settings.video_dim)
+        c.level = self.host.player.master_level if self.host.player.playing else 0.0
+        player = self.host.player
+        c.tone_text = "" if transform.is_neutral(player.tempo, player.semitones) else \
+            transform.describe(player.tempo, player.semitones)
+        c.tone_status = self.host.tone_status() if hasattr(self.host, "tone_status") else ""
+
     # ---- ratón y teclado -----------------------------------------------------
     def mouseMoveEvent(self, event):
         self._last_mouse = time.monotonic()
@@ -699,6 +772,17 @@ class KaraokeWindow(QWidget):
             ("Guía de tono sí / no", "T", self.toggle_pitch_guide),
             ("Siguiente turno", "N", self.next_turn),
             ("Volver al principio", "Inicio", lambda: h.seek_to(0)),
+            None,
+            ("Subir medio tono", "Ctrl+↑", lambda: self.change_tone(0, +1)),
+            ("Bajar medio tono", "Ctrl+↓", lambda: self.change_tone(0, -1)),
+            ("Más deprisa", "Ctrl+→", lambda: self.change_tone(+1, 0)),
+            ("Más despacio", "Ctrl+←", lambda: self.change_tone(-1, 0)),
+            ("Tono y velocidad originales", "Ctrl+0", self.reset_tone),
+            None,
+            ("Vídeo sí / no", "V", self.toggle_video),
+            ("Otro vídeo de fondo", "B", self.next_background),
+            ("Adelantar el vídeo 0,1 s", "]", lambda: self.nudge_video(+0.1)),
+            ("Retrasar el vídeo 0,1 s", "[", lambda: self.nudge_video(-0.1)),
             None,
             ("Pantalla completa", "F11", self.toggle_fullscreen),
             ("Llevar a la otra pantalla", "P", self.move_to_next_screen),
@@ -736,6 +820,24 @@ class KaraokeWindow(QWidget):
             self.change_guide(+0.05)
         elif key == Qt.Key_Minus:
             self.change_guide(-0.05)
+        elif ctrl and key == Qt.Key_Up:
+            self.change_tone(0, +1)
+        elif ctrl and key == Qt.Key_Down:
+            self.change_tone(0, -1)
+        elif ctrl and key == Qt.Key_Right:
+            self.change_tone(+1, 0)
+        elif ctrl and key == Qt.Key_Left:
+            self.change_tone(-1, 0)
+        elif ctrl and key == Qt.Key_0:
+            self.reset_tone()
+        elif key == Qt.Key_V:
+            self.toggle_video()
+        elif key == Qt.Key_B:
+            self.next_background()
+        elif key == Qt.Key_BracketRight:
+            self.nudge_video(+0.1)
+        elif key == Qt.Key_BracketLeft:
+            self.nudge_video(-0.1)
         elif key == Qt.Key_Up:
             self.change_master(+0.05)
         elif key == Qt.Key_Down:
@@ -831,6 +933,42 @@ class KaraokeWindow(QWidget):
         s.pitch_guide = not s.pitch_guide
         s.save()
         self.show_osd("Guía de tono activada" if s.pitch_guide else "Guía de tono oculta")
+
+    # ---- tono, velocidad y vídeo (fase 5) ------------------------------------------
+    def change_tone(self, tempo_steps: int, key_steps: int) -> None:
+        tempo, semis = self.host.tone_target()
+        tempo = transform.clamp_tempo(tempo + tempo_steps * transform.TEMPO_STEP)
+        semis = transform.clamp_semitones(semis + key_steps)
+        self.show_osd(self.host.set_tone(tempo, semis))
+
+    def reset_tone(self) -> None:
+        self.show_osd(self.host.set_tone(1.0, 0))
+
+    def toggle_video(self) -> None:
+        self.video.enabled = not self.video.enabled
+        self.video.set_song(self._song, force=True)
+        if not self.video.enabled:
+            self.show_osd("Vídeo quitado: fondo animado")
+        elif self.video.reader is None:
+            self.show_osd("No hay vídeo: elige una carpeta de vídeos de fondo en Ajustes")
+        else:
+            self.show_osd("Vídeo de la canción" if self.video.kind == "cancion" else "Vídeo de fondo")
+
+    def next_background(self) -> None:
+        if self.video.kind == "cancion":
+            self.show_osd("Esta canción tiene su propio vídeo")
+        elif not self.video.next_background():
+            self.show_osd("No hay vídeos de fondo: elige una carpeta en Ajustes")
+
+    def nudge_video(self, delta: float) -> None:
+        song = self._song
+        if song is None or self.video.kind != "cancion":
+            self.show_osd("Esta canción no tiene vídeo propio")
+            return
+        offset = round(float(song.video_offset or 0.0) + delta, 2)
+        song.video_offset = offset
+        self.host.library.update(song.id, video_offset=offset)
+        self.show_osd(f"Vídeo {offset:+.1f} s".replace(".", ","))
 
     def toggle_mixer(self) -> None:
         show = not self.mixer_frame.isVisible()

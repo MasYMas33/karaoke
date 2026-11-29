@@ -38,6 +38,7 @@ class SingSession:
         self.result: Result | None = None
         self._last_t = 0.0
         self._saved = False
+        self._shifted = None  # (referencia original, semitonos, referencia transpuesta)
 
     # ---- canción ----------------------------------------------------------
     def set_song(self, song, singer: str = "") -> None:
@@ -63,8 +64,18 @@ class SingSession:
 
     @property
     def reference(self) -> Reference | None:
+        """Tono de la voz original, subido o bajado con el cambio de tono de la canción."""
         ref = self.loader.result
-        return ref if ref is not None and ref.has_voice else None
+        if ref is None or not ref.has_voice:
+            return None
+        semis = int(getattr(self.player, "semitones", 0) or 0)
+        if not semis:
+            return ref
+        cached = self._shifted
+        if cached is None or cached[0] is not ref or cached[1] != semis:
+            cached = (ref, semis, Reference(ref.midi + semis, ref.hop))
+            self._shifted = cached
+        return cached[2]
 
     @property
     def analyzing(self) -> bool:
@@ -82,8 +93,11 @@ class SingSession:
     def update(self) -> None:
         p = self.player
         ref = self.reference
-        if ref is not None and self.scorer is None:
+        if ref is not None and (self.scorer is None or self.scorer.ref is not ref):
+            old = self.scorer
             self.scorer = Scorer(ref, self.settings.score_difficulty)
+            if old is not None:  # cambio de tono a mitad: se conservan los aciertos que llevaba
+                self.scorer.carry_over(old)
         an = p.mic_analyzer if p.mic_enabled else None
         items = an.process() if an is not None else []
         t_now = p.heard_time

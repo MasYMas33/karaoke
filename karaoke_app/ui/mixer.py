@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import config
+from .. import transform
 from ..player import MultitrackPlayer
 
 
@@ -195,6 +196,72 @@ class MasterStrip(QWidget):
         self.meter.setValue(_level_to_meter(self.player.master_level))
 
 
+class ToneBar(QWidget):
+    """Tono (semitonos) y velocidad de la canción, con botones − / +."""
+
+    tone_requested = Signal(float, int)   # velocidad, semitonos
+
+    def __init__(self, compact: bool = False, parent=None):
+        super().__init__(parent)
+        self.tempo = 1.0
+        self.semitones = 0
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+
+        def small(text, tip, slot):
+            b = QPushButton(text)
+            b.setObjectName("stepButton")
+            b.setFixedWidth(34)
+            b.setStyleSheet("padding: 4px 0px; font-weight: 700;")
+            b.setToolTip(tip)
+            b.clicked.connect(slot)
+            return b
+
+        lab = QLabel("Tono:")
+        lab.setObjectName("muted")
+        self.key_label = QLabel("0")
+        self.key_label.setMinimumWidth(56)
+        self.key_label.setAlignment(Qt.AlignCenter)
+        self.key_label.setToolTip("Semitonos que se sube o se baja la canción (la velocidad no cambia)")
+        row.addWidget(lab)
+        row.addWidget(small("−", "Bajar medio tono (Ctrl+↓ en la pantalla de karaoke)", lambda: self.step(0, -1)))
+        row.addWidget(self.key_label)
+        row.addWidget(small("+", "Subir medio tono (Ctrl+↑ en la pantalla de karaoke)", lambda: self.step(0, +1)))
+        row.addSpacing(10)
+        lab2 = QLabel("Velocidad:")
+        lab2.setObjectName("muted")
+        self.tempo_label = QLabel("100 %")
+        self.tempo_label.setMinimumWidth(56)
+        self.tempo_label.setAlignment(Qt.AlignCenter)
+        self.tempo_label.setToolTip("Velocidad de la canción (el tono no cambia)")
+        row.addWidget(lab2)
+        row.addWidget(small("−", "Más despacio (Ctrl+← en la pantalla de karaoke)", lambda: self.step(-1, 0)))
+        row.addWidget(self.tempo_label)
+        row.addWidget(small("+", "Más deprisa (Ctrl+→ en la pantalla de karaoke)", lambda: self.step(+1, 0)))
+        row.addSpacing(6)
+        self.btn_reset = QPushButton("Original")
+        self.btn_reset.setToolTip("Volver al tono y la velocidad originales")
+        self.btn_reset.clicked.connect(lambda: self.tone_requested.emit(1.0, 0))
+        row.addWidget(self.btn_reset)
+        self.status = QLabel("")
+        self.status.setObjectName("muted")
+        row.addSpacing(6)
+        row.addWidget(self.status, 1)
+
+    def step(self, tempo_steps: int, key_steps: int) -> None:
+        tempo = transform.clamp_tempo(self.tempo + tempo_steps * transform.TEMPO_STEP)
+        semis = transform.clamp_semitones(self.semitones + key_steps)
+        self.tone_requested.emit(tempo, semis)
+
+    def show_state(self, tempo: float, semitones: int, status: str = "") -> None:
+        self.tempo, self.semitones = float(tempo), int(semitones)
+        self.key_label.setText(f"{semitones:+d}" if semitones else "0")
+        self.tempo_label.setText(f"{int(round(tempo * 100))} %")
+        self.btn_reset.setEnabled(not transform.is_neutral(tempo, semitones))
+        self.status.setText(status)
+
+
 class MixerPanel(QWidget):
     """Todas las pistas, el volumen general y las mezclas (de serie y guardadas)."""
 
@@ -249,6 +316,8 @@ class MixerPanel(QWidget):
         strips_row.addWidget(self.master)
         strips_row.addStretch(1)
         outer.addLayout(strips_row, 1)
+        self.tone = ToneBar(compact)
+        outer.addWidget(self.tone)
         if not compact:
             tip = QLabel("Consejo: deja la voz guía entre el 10 y el 20 % para cantar encima sin perderte. "
                          "Doble clic en una pista la deja al 100 %.")

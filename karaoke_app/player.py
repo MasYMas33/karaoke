@@ -105,6 +105,12 @@ class MultitrackPlayer:
     def __init__(self):
         self._lock = threading.Lock()
         self.tracks: dict[str, np.ndarray] = {}
+        # Tono y velocidad (fase 5): `tracks` puede ser una versión procesada de `original_tracks`.
+        # `position` y `length` cuentan muestras de lo que suena; `time`, `duration` y `seek`
+        # hablan siempre en segundos de la canción original (la letra y la guía no cambian).
+        self.original_tracks: dict[str, np.ndarray] = {}
+        self.tempo = 1.0
+        self.semitones = 0
         self.gains: dict[str, float] = {}
         self.mutes: dict[str, bool] = {}
         self.solos: dict[str, bool] = {}
@@ -169,7 +175,7 @@ class MultitrackPlayer:
     def heard_time(self) -> float:
         """Instante de la canción que se está oyendo ahora (descontando el retraso de la salida)."""
         t = self.time
-        return max(0.0, t - self.output_latency) if self.playing else t
+        return max(0.0, t - self.output_latency * self.tempo) if self.playing else t
 
     # ---- carga -----------------------------------------------------------
     def load(self, paths: dict[str, Path]) -> None:
@@ -192,6 +198,9 @@ class MultitrackPlayer:
                 tracks[name] = np.vstack([t, np.zeros((length - len(t), 2), np.float32)])
         with self._lock:
             self.tracks = tracks
+            self.original_tracks = tracks
+            self.tempo = 1.0
+            self.semitones = 0
             self.samplerate = sr or 44100
             self.length = length
             self.position = 0
@@ -205,6 +214,9 @@ class MultitrackPlayer:
         self.stop()
         with self._lock:
             self.tracks = {}
+            self.original_tracks = {}
+            self.tempo = 1.0
+            self.semitones = 0
             self.length = 0
             self.position = 0
         self.ensure_monitor()
@@ -212,15 +224,30 @@ class MultitrackPlayer:
     # ---- control ---------------------------------------------------------
     @property
     def duration(self) -> float:
-        return self.length / self.samplerate if self.samplerate else 0.0
+        """Duración de la canción original (segundos)."""
+        return self.length / self.samplerate * self.tempo if self.samplerate else 0.0
 
     @property
     def time(self) -> float:
-        return self.position / self.samplerate if self.samplerate else 0.0
+        """Punto de la canción original que se está mezclando (segundos)."""
+        return self.position / self.samplerate * self.tempo if self.samplerate else 0.0
 
     def seek(self, seconds: float) -> None:
         with self._lock:
-            self.position = int(max(0, min(self.length, seconds * self.samplerate)))
+            self.position = int(max(0, min(self.length, seconds / self.tempo * self.samplerate)))
+
+    def set_variant(self, tracks: dict[str, np.ndarray], tempo: float, semitones: int) -> None:
+        """Cambia a otra versión de las mismas pistas (otro tono o velocidad) sin cortar."""
+        length = max((len(t) for t in tracks.values()), default=0)
+        with self._lock:
+            if not self.tracks or set(tracks) != set(self.tracks):
+                return
+            song_t = self.position / self.samplerate * self.tempo
+            self.tracks = tracks
+            self.length = length
+            self.tempo = float(tempo)
+            self.semitones = int(semitones)
+            self.position = int(max(0, min(length, song_t / self.tempo * self.samplerate)))
 
     def set_gain(self, name: str, gain: float) -> None:
         self.gains[name] = float(gain)
@@ -431,13 +458,15 @@ class MultitrackPlayer:
             outdata[: len(wet)] += wet
             np.clip(outdata, -1.0, 1.0, out=outdata)
         if self.mic_analyzer is not None:
+            self.mic_analyzer.rate = self.tempo
             self.mic_analyzer.push(mono, song_time)
 
     def _mic_song_time(self) -> float | None:
         """Instante de la canción que oía quien canta cuando entró al micro este bloque."""
         if not self.playing or not self.tracks:
             return None
-        return self.position / self.samplerate - self.output_latency - self.input_latency + self.mic_offset
+        lag = self.output_latency + self.input_latency
+        return (self.position / self.samplerate - lag) * self.tempo + self.mic_offset
 
     def _duplex_callback(self, indata, outdata, frames, _time, _status):
         with self._lock:

@@ -67,9 +67,9 @@ poder empaquetarlo. Los modelos se descargan desde la app la primera vez, con ba
 - Hecho: guía de tono en la pantalla de karaoke y puntuación por afinación con estrellas y récords.
 - Pendiente para una 0.8.x: dos salidas separadas (sala y cascos), varios micrófonos a la vez, prueba de latencia con pitido, auto-tune y detección de tonalidad.
 
-### Fase 5 – Extras
-- Vídeo de fondo (carpeta de vídeos en bucle) o vídeo propio de la canción sincronizado.
-- Cambio de tono (transposición) y de velocidad sin cambiar el tono.
+### Fase 5 – Extras (en marcha, versión 0.9.0)
+- ✅ Vídeo de fondo (carpeta de vídeos en bucle, o fondo animado) o vídeo propio de la canción sincronizado (PyAV).
+- ✅ Cambio de tono (transposición) y de velocidad sin cambiar el tono (Rubber Band vía pedalboard, con caché).
 - Grabar la actuación (voz + música) a WAV/MP3.
 - Instalador / `.exe` con PyInstaller.
 
