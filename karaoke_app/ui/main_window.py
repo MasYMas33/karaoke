@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -97,6 +97,51 @@ class StemStrip(QWidget):
         self.value.setText(f"{value} %")
         self.player.set_gain(self.name, value / 100.0)
         self.on_change()
+
+
+class SeekSlider(QSlider):
+    """Barra de posición: un clic salta a ese punto (no a saltos de página) y arrastrar se oye al soltar."""
+
+    seek_requested = Signal(int)  # valor 0..maximum
+
+    def __init__(self, parent=None):
+        super().__init__(Qt.Horizontal, parent)
+        self.sliderReleased.connect(lambda: self.seek_requested.emit(self.value()))
+
+    def _value_at(self, x: float) -> int:
+        from PySide6.QtWidgets import QStyle, QStyleOptionSlider
+
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        groove = self.style().subControlRect(QStyle.CC_Slider, opt, QStyle.SC_SliderGroove, self)
+        handle = self.style().subControlRect(QStyle.CC_Slider, opt, QStyle.SC_SliderHandle, self)
+        span = max(1, groove.width() - handle.width())
+        pos = int(x - groove.x() - handle.width() / 2)
+        return QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), pos, span, opt.upsideDown)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self.isEnabled():
+            self.setValue(self._value_at(event.position().x()))
+            self.setSliderDown(True)  # para que el reproductor no lo mueva mientras arrastras
+            self.seek_requested.emit(self.value())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.isSliderDown():
+            self.setValue(self._value_at(event.position().x()))
+            self.sliderMoved.emit(self.value())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self.isSliderDown() and event.button() == Qt.LeftButton:
+            self.setSliderDown(False)  # emite sliderReleased → seek_requested
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class SettingsDialog(QDialog):
@@ -496,9 +541,11 @@ class MainWindow(QMainWindow):
         self.btn_play.clicked.connect(self._toggle_play)
         h.addWidget(self.btn_play)
 
-        self.pos_slider = QSlider(Qt.Horizontal)
+        self.pos_slider = SeekSlider()
         self.pos_slider.setRange(0, 1000)
-        self.pos_slider.sliderReleased.connect(self._seek)
+        self.pos_slider.setPageStep(50)
+        self.pos_slider.seek_requested.connect(self._seek)
+        self.pos_slider.sliderMoved.connect(self._preview_seek)
         self.time_label = QLabel("0:00 / 0:00")
         self.time_label.setObjectName("muted")
         h.addWidget(self.pos_slider, 1)
@@ -957,9 +1004,24 @@ class MainWindow(QMainWindow):
                                 f"{exc}\n\nPrueba otra salida de audio en Ajustes.")
         self.btn_play.setText("Pausa" if self.player.playing else "Reproducir")
 
-    def _seek(self) -> None:
+    def _seek(self, value: int | None = None) -> None:
+        """Mover la canción al punto elegido en la barra (cargándola si aún no se había abierto)."""
+        if value is None:
+            value = self.pos_slider.value()
+        if not self.player.length and not self._load_current():
+            return
         if self.player.length:
-            self.player.seek(self.pos_slider.value() / 1000 * self.player.duration)
+            self.player.seek(value / 1000 * self.player.duration)
+            self.lyrics_panel.update_time(self.player.time)
+            self._update_time_label(self.player.time)
+
+    def _preview_seek(self, value: int) -> None:
+        """Mientras arrastras, el tiempo muestra adónde vas a saltar."""
+        if self.player.length:
+            self._update_time_label(value / 1000 * self.player.duration)
+
+    def _update_time_label(self, seconds: float) -> None:
+        self.time_label.setText(f"{fmt_time(seconds)} / {fmt_time(self.player.duration)}")
 
     def _device_changed(self) -> None:
         label = self.settings.output_device
@@ -978,10 +1040,13 @@ class MainWindow(QMainWindow):
         if self.player.length:
             if not self.pos_slider.isSliderDown():
                 self.pos_slider.setValue(int(self.player.position / self.player.length * 1000))
-            self.time_label.setText(f"{fmt_time(self.player.time)} / {fmt_time(self.player.duration)}")
+            if not self.pos_slider.isSliderDown():
+                self._update_time_label(self.player.time)
             self.lyrics_panel.update_time(self.player.time)
         else:
             self.time_label.setText("0:00 / 0:00")
+            if not self.pos_slider.isSliderDown() and self.pos_slider.value():
+                self.pos_slider.setValue(0)
         if not self.player.playing and self.btn_play.text() == "Pausa":
             self.btn_play.setText("Reproducir")
 

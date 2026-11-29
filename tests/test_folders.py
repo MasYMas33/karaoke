@@ -186,3 +186,41 @@ def test_queue_survives_restart(libdir, monkeypatch):
     assert L.get(c).status == lib.QUEUED
     assert q2.lyrics_follows(c)  # "Analizar" seguía pidiendo la letra después
     L.close()
+
+
+def test_seek_bar_click_jumps_there(libdir):
+    """Un clic en la barra de posición lleva la canción a ese punto, aunque no se haya reproducido aún."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from karaoke_app import config
+    from karaoke_app.library import Library
+    from karaoke_app.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    L = Library()
+    L.import_file(make_song(libdir / "Ana - Larga.flac", seconds=20))
+    q = _stopped_queue(L)
+    w = MainWindow(L, config.Settings(), q)
+    w.resize(1300, 800)
+    w.show()
+    app.processEvents()
+    w.table.selectRow(0)
+    app.processEvents()
+    bar = w.pos_slider
+    QTest.mouseClick(bar, Qt.LeftButton, Qt.NoModifier, QPoint(int(bar.width() * 0.75), bar.height() // 2))
+    app.processEvents()
+    assert w.player.length > 0  # se cargó al pinchar
+    assert 13.0 < w.player.time < 17.0, w.player.time
+    assert w.time_label.text().startswith("0:1")
+    # Arrastrar: no salta hasta soltar, pero el tiempo ya muestra el destino
+    QTest.mousePress(bar, Qt.LeftButton, Qt.NoModifier, QPoint(int(bar.width() * 0.75), bar.height() // 2))
+    QTest.mouseMove(bar, QPoint(int(bar.width() * 0.25), bar.height() // 2))
+    app.processEvents()
+    QTest.mouseRelease(bar, Qt.LeftButton, Qt.NoModifier, QPoint(int(bar.width() * 0.25), bar.height() // 2))
+    app.processEvents()
+    assert 3.0 < w.player.time < 7.0, w.player.time
+    w.close()
+    L.close()
