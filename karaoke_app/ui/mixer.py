@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from .. import config
 from .. import transform
-from ..player import MultitrackPlayer
+from ..player import ROUTE_LABELS, MultitrackPlayer
 
 
 def _meter(height: int) -> QProgressBar:
@@ -93,9 +93,19 @@ class StemStrip(QWidget):
         self.solo.setToolTip("Oír solo esta pista (y las demás que estén en solo)")
         self.solo.toggled.connect(self._solo_toggled)
 
+        # Por dónde sale (solo cuando hay cascos): sala, cascos o las dos
+        self.route = QComboBox()
+        for key, label in (("both", "Ambas"), ("pa", "Sala"), ("iem", "Cascos")):
+            self.route.addItem(label, key)
+        self.route.setToolTip("Por dónde sale esta pista: " + ", ".join(ROUTE_LABELS.values()).lower())
+        self.route.currentIndexChanged.connect(self._route_changed)
+        self.route.setVisible(False)
+
         layout.addWidget(self.title)
         layout.addLayout(row, 1)
         layout.addWidget(self.value)
+        if not compact:
+            layout.addWidget(self.route)
         if compact:
             buttons = QHBoxLayout()
             buttons.setSpacing(2)
@@ -126,6 +136,16 @@ class StemStrip(QWidget):
 
     def update_meter(self) -> None:
         self.meter.setValue(_level_to_meter(self.player.levels.get(self.name, 0.0)))
+
+    def sync_route(self, show: bool) -> None:
+        self.route.blockSignals(True)
+        self.route.setCurrentIndex(max(0, self.route.findData(self.player.routes.get(self.name, "both"))))
+        self.route.blockSignals(False)
+        self.route.setVisible(show)
+
+    def _route_changed(self) -> None:
+        self.player.set_route(self.name, self.route.currentData())
+        self.changed.emit()
 
     def _gain_changed(self, value: int) -> None:
         self.value.setText(f"{value} %")
@@ -319,6 +339,21 @@ class MixerPanel(QWidget):
         self.tone = ToneBar(compact)
         outer.addWidget(self.tone)
         if not compact:
+            iem_row = QHBoxLayout()
+            self.iem_label = QLabel("Volumen de los cascos")
+            self.iem_label.setObjectName("muted")
+            self.iem_slider = QSlider(Qt.Horizontal)
+            self.iem_slider.setRange(0, 150)
+            self.iem_slider.setMaximumWidth(220)
+            self.iem_slider.setValue(int(round(player.iem_volume * 100)))
+            self.iem_slider.setToolTip("Volumen de la mezcla de los cascos (IEM), aparte del de la sala")
+            self.iem_slider.valueChanged.connect(self._iem_changed)
+            iem_row.addWidget(self.iem_label)
+            iem_row.addWidget(self.iem_slider)
+            iem_row.addStretch(1)
+            outer.addLayout(iem_row)
+            self.iem_label.hide()
+            self.iem_slider.hide()
             tip = QLabel("Consejo: deja la voz guía entre el 10 y el 20 % para cantar encima sin perderte. "
                          "Doble clic en una pista la deja al 100 %.")
             tip.setObjectName("muted")
@@ -410,6 +445,21 @@ class MixerPanel(QWidget):
         for strip in self.strips.values():
             strip.sync_from_player()
         self.master.sync_from_player()
+        self.sync_routes()
+
+    def sync_routes(self) -> None:
+        """Las rutas (sala/cascos) solo se ven cuando hay cascos configurados."""
+        show = bool(self.player.iem_label) and not self.compact
+        for strip in self.strips.values():
+            strip.sync_route(show)
+        if not self.compact:
+            self.iem_label.setVisible(show)
+            self.iem_slider.setVisible(show)
+
+    def _iem_changed(self, value: int) -> None:
+        self.player.iem_volume = value / 100.0
+        self.settings.iem_volume = round(value / 100.0, 2)
+        self.changed.emit()
 
     def update_meters(self) -> None:
         for strip in self.strips.values():
@@ -418,4 +468,6 @@ class MixerPanel(QWidget):
         self.master.update_meter()
 
     def _strip_changed(self) -> None:
+        self.settings.routes = dict(self.settings.routes or {}, **{
+            n: r for n, r in self.player.routes.items() if n != "mic"})
         self.changed.emit()

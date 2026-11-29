@@ -99,6 +99,23 @@ def find_device(label: str) -> int | None:
     return None
 
 
+SAME_DEVICE = "__misma__"   # cascos en otros canales de la misma tarjeta que la sala
+ROUTES = ("both", "pa", "iem")
+ROUTE_LABELS = {"both": "Sala y cascos", "pa": "Solo sala", "iem": "Solo cascos"}
+MAX_MICS = 4
+
+
+class MicSlot:
+    """Un micrófono: un canal de la entrada, con su volumen, su cadena de efectos y su análisis."""
+
+    def __init__(self, channel: int = 0, gain: float = 1.0):
+        self.channel = int(channel)
+        self.gain = float(gain)
+        self.chain: MicChain | None = None
+        self.analyzer: MicAnalyzer | None = None
+        self.level = 0.0
+
+
 class MultitrackPlayer:
     """Reproduce varias pistas sincronizadas con volumen, silencio y solo por pista."""
 
@@ -130,13 +147,22 @@ class MultitrackPlayer:
         self.mic_enabled = False
         self.mic_monitor = True      # oír el micro por la salida (si no, solo se analiza el tono)
         self.input_label = ""
-        self.input_channel = 0       # canal de la entrada (0 = el primero)
+        self.mics: list[MicSlot] = [MicSlot(0)]  # varios micros = varios canales de la misma entrada
         self.mic_offset = 0.0        # ajuste fino del retardo del micro para la puntuación (s)
         self.mic_params = FxParams()
-        self.mic_chain: MicChain | None = None
-        self.mic_analyzer: MicAnalyzer | None = None
-        self.mic_level = 0.0
+        self.song_key: int | None = None  # tónica de la canción (para el auto-tune)
         self.mic_error = ""          # por qué no se pudo abrir el micro
+        # Dos salidas: sala (PA) y cascos (IEM)
+        self.pa_channel = 0          # primer canal del par de la sala (0 = canales 1-2)
+        self.iem_label = ""          # "" = sin cascos; SAME_DEVICE o el nombre de otra salida
+        self.iem_channel = 2         # primer canal del par de los cascos en la misma tarjeta
+        self.iem_volume = 1.0
+        self.routes: dict[str, str] = {}  # pista (o "mic") -> both | pa | iem
+        self.iem_level = 0.0
+        self.iem_error = ""
+        self._iem_stream = None
+        self._iem_fifo: collections.deque = collections.deque(maxlen=32)
+        self._iem_same = False       # los cascos van en el mismo stream que la sala
         self.duplex = False          # entrada y salida en el mismo stream (lo normal con ASIO)
         self._in_stream = None       # entrada aparte cuando no se puede abrir en el mismo stream
         self._mic_fifo: collections.deque = collections.deque(maxlen=64)
@@ -176,6 +202,91 @@ class MultitrackPlayer:
         """Instante de la canción que se está oyendo ahora (descontando el retraso de la salida)."""
         t = self.time
         return max(0.0, t - self.output_latency * self.tempo) if self.playing else t
+
+    # ---- micrófonos (el primero, con los nombres de antes) -----------------------
+    def _slot0(self) -> MicSlot:
+        if not self.mics:
+            self.mics = [MicSlot(0)]
+        return self.mics[0]
+
+    @property
+    def input_channel(self) -> int:
+        return self._slot0().channel
+
+    @input_channel.setter
+    def input_channel(self, ch: int) -> None:
+        self._slot0().channel = max(0, int(ch))
+
+    @property
+    def mic_chain(self) -> MicChain | None:
+        return self._slot0().chain
+
+    @mic_chain.setter
+    def mic_chain(self, chain) -> None:
+        self._slot0().chain = chain
+
+    @property
+    def mic_analyzer(self) -> MicAnalyzer | None:
+        return self._slot0().analyzer
+
+    @mic_analyzer.setter
+    def mic_analyzer(self, an) -> None:
+        self._slot0().analyzer = an
+
+    @property
+    def mic_level(self) -> float:
+        return max((m.level for m in self.mics), default=0.0)
+
+    @mic_level.setter
+    def mic_level(self, v: float) -> None:
+        for m in self.mics:
+            m.level = float(v)
+
+    def set_mics(self, channels: list[int], gains: list[float] | None = None) -> None:
+        """Micros que se usan (un canal de la entrada para cada uno, hasta 4)."""
+        channels = [max(0, int(c)) for c in channels[:MAX_MICS]] or [0]
+        gains = list(gains or [])
+        changed = [m.channel for m in self.mics] != channels
+        old = self.mics
+        self.mics = []
+        for i, ch in enumerate(channels):
+            slot = old[i] if i < len(old) and not changed else MicSlot(ch)
+            slot.channel = ch
+            slot.gain = float(gains[i]) if i < len(gains) else slot.gain
+            self.mics.append(slot)
+        if changed and self.mic_enabled:
+            self.restart()
+
+    def set_mic_gain(self, index: int, gain: float) -> None:
+        if 0 <= index < len(self.mics):
+            self.mics[index].gain = max(0.0, float(gain))
+
+    def set_song_key(self, tonic: int | None) -> None:
+        self.song_key = tonic
+        for m in self.mics:
+            if m.chain is not None:
+                m.chain.song_key = tonic
+
+    # ---- salidas ------------------------------------------------------------------
+    @property
+    def iem_active(self) -> bool:
+        return bool(self.iem_label) and (self._iem_same or self._iem_stream is not None)
+
+    def route(self, name: str) -> str:
+        return self.routes.get(name, "both") if self.iem_active else "pa"
+
+    def set_route(self, name: str, route: str) -> None:
+        self.routes[name] = route if route in ROUTES else "both"
+
+    def set_outputs(self, *, pa_channel: int | None = None, iem_label: str | None = None,
+                    iem_channel: int | None = None) -> None:
+        if pa_channel is not None:
+            self.pa_channel = max(0, int(pa_channel))
+        if iem_label is not None:
+            self.iem_label = iem_label
+        if iem_channel is not None:
+            self.iem_channel = max(0, int(iem_channel))
+        self.restart()
 
     # ---- carga -----------------------------------------------------------
     def load(self, paths: dict[str, Path]) -> None:
@@ -305,8 +416,9 @@ class MultitrackPlayer:
 
     def set_mic_params(self, params: FxParams) -> None:
         self.mic_params = params
-        if self.mic_chain is not None:
-            self.mic_chain.params = params
+        for m in self.mics:
+            if m.chain is not None:
+                m.chain.params = params
 
     def ensure_monitor(self) -> None:
         """Con el micro activado, el audio queda abierto aunque no suene ninguna canción."""
@@ -351,11 +463,12 @@ class MultitrackPlayer:
         self.position = 0
 
     def _open_stream(self) -> None:
-        """Abre la salida y, si el micro está activado, la entrada.
+        """Abre la salida (sala y, si hay, cascos) y, con el micro activado, la entrada.
 
         Primero se intenta un único stream de entrada y salida (dúplex: la menor latencia, y lo
         único posible con ASIO). Si no se puede (dispositivos de distinta API o tarjeta), se abre
-        la entrada aparte y sus muestras se pasan a la salida por una cola.
+        la entrada aparte y sus muestras se pasan a la salida por una cola. Los cascos van en
+        otros canales del mismo stream (misma tarjeta) o en un stream aparte (otra salida).
         """
         rate = int(self.samplerate if self.tracks or not self.forced_rate else self.forced_rate)
         if not self.tracks and not self.forced_rate:
@@ -363,6 +476,19 @@ class MultitrackPlayer:
             rate = int(info.default_samplerate) if info else 48000
             self.samplerate = rate
         out_dev = find_device(self.device_label)
+        out_info = device_info(self.device_label) if self.device_label else None
+        max_out = out_info.max_output if out_info else 2
+        self._iem_same = self.iem_label == SAME_DEVICE
+        if self._iem_same and max(self.pa_channel, self.iem_channel) + 2 > max(2, max_out):
+            self._iem_same = False
+            self.iem_error = (f"La salida solo tiene {max_out} canales: no caben los cascos en los canales "
+                              f"{self.iem_channel + 1}-{self.iem_channel + 2}")
+        else:
+            self.iem_error = ""
+        top = max(self.pa_channel, self.iem_channel if self._iem_same else 0) + 2
+        self.out_channels = max(2, min(top, max_out)) if out_info else 2
+        if self.pa_channel + 2 > self.out_channels:
+            self.pa_channel = 0
         common = dict(samplerate=rate, dtype="float32", latency="low", blocksize=self.blocksize or 0)
         self.duplex = False
         self.mic_error = ""
@@ -371,29 +497,47 @@ class MultitrackPlayer:
             info = device_info(self.input_label) if self.input_label else None
             if self.input_label and info is None:
                 self.mic_error = f"No se encuentra la entrada «{self.input_label}»"
-            in_channels = max(1, min(self.input_channel + 1, info.max_input if info else 1))
-            self.mic_chain = MicChain(rate, self.mic_params)
-            self.mic_analyzer = MicAnalyzer(rate)
+            want = max(m.channel for m in self.mics) + 1
+            in_channels = max(1, min(want, info.max_input if info else want))
+            if info and want > info.max_input:
+                self.mic_error = (f"La entrada tiene {info.max_input} canales: el micro del canal {want} "
+                                  "no se puede usar")
+            for m in self.mics:
+                m.chain = MicChain(rate, self.mic_params)
+                m.chain.song_key = self.song_key
+                m.analyzer = MicAnalyzer(rate)
             self._mic_fifo.clear()
-            if not self.mic_error:
+            duplex_error = None
+            if not self.mic_error or self.mic_error.startswith("La entrada tiene"):
                 try:
-                    self._stream = sd.Stream(device=(in_dev, out_dev), channels=(in_channels, 2),
+                    self._stream = sd.Stream(device=(in_dev, out_dev), channels=(in_channels, self.out_channels),
                                              callback=self._duplex_callback, **common)
                     self.duplex = True
-                    return
                 except Exception as exc:  # p. ej. entrada y salida en APIs distintas
                     duplex_error = exc
-                try:
-                    self._in_stream = sd.InputStream(device=in_dev, channels=in_channels,
-                                                     callback=self._input_callback, **common)
-                    self._in_stream.start()
-                except Exception as exc:
-                    self._in_stream = None
-                    self.mic_error = f"No se pudo abrir el micrófono: {exc or duplex_error}"
-        self._stream = sd.OutputStream(device=out_dev, channels=2, callback=self._callback, **common)
+                if not self.duplex:
+                    try:
+                        self._in_stream = sd.InputStream(device=in_dev, channels=in_channels,
+                                                         callback=self._input_callback, **common)
+                        self._in_stream.start()
+                    except Exception as exc:
+                        self._in_stream = None
+                        self.mic_error = f"No se pudo abrir el micrófono: {exc or duplex_error}"
+        if self._stream is None:
+            self._stream = sd.OutputStream(device=out_dev, channels=self.out_channels,
+                                           callback=self._callback, **common)
+        self._iem_fifo.clear()
+        if self.iem_label and not self._iem_same and self.iem_label != SAME_DEVICE:
+            try:
+                self._iem_stream = sd.OutputStream(device=find_device(self.iem_label), channels=2,
+                                                   callback=self._iem_callback, **common)
+                self._iem_stream.start()
+            except Exception as exc:
+                self._iem_stream = None
+                self.iem_error = f"No se pudo abrir la salida de los cascos: {exc}"
 
     def _close_stream(self) -> None:
-        for attr in ("_stream", "_in_stream"):
+        for attr in ("_stream", "_in_stream", "_iem_stream"):
             stream = getattr(self, attr)
             if stream is not None:
                 try:
@@ -416,8 +560,11 @@ class MultitrackPlayer:
                 out[name] = self.gains.get(name, 1.0)
         return out
 
-    def mix(self, start: int, frames: int) -> np.ndarray:
-        out = np.zeros((frames, 2), np.float32)
+    def mix_routes(self, start: int, frames: int) -> tuple[np.ndarray, np.ndarray | None]:
+        """Mezcla para la sala y, si hay cascos, para los cascos (cada pista según su ruta)."""
+        iem_on = self.iem_active
+        pa = np.zeros((frames, 2), np.float32)
+        iem = np.zeros((frames, 2), np.float32) if iem_on else None
         end = min(start + frames, self.length)
         n = max(0, end - start)
         levels = {}
@@ -425,41 +572,77 @@ class MultitrackPlayer:
             for name, gain in self.effective_gains().items():
                 if gain > 0:
                     chunk = self.tracks[name][start:end] * gain
-                    out[:n] += chunk
+                    r = self.route(name)
+                    if r in ("both", "pa"):
+                        pa[:n] += chunk
+                    if iem is not None and r in ("both", "iem"):
+                        iem[:n] += chunk
                     levels[name] = float(np.abs(chunk).max()) * self.master
                 else:
                     levels[name] = 0.0
-            out *= self.master
-            np.clip(out, -1.0, 1.0, out=out)
+            pa *= self.master
+            np.clip(pa, -1.0, 1.0, out=pa)
+            if iem is not None:
+                iem *= self.master * self.iem_volume
         self.levels = levels
-        self.master_level = float(np.abs(out).max()) if n else 0.0
-        return out
+        self.master_level = float(np.abs(pa).max()) if n else 0.0
+        return pa, iem
 
-    def _song_block(self, outdata, frames) -> None:
-        """Escribe en outdata el siguiente bloque de la canción (o silencio)."""
-        if not self.playing or not self.tracks:
-            outdata.fill(0)
+    def mix(self, start: int, frames: int) -> np.ndarray:
+        """Mezcla de la sala."""
+        return self.mix_routes(start, frames)[0]
+
+    def _render(self, frames: int, mic_in: np.ndarray | None) -> tuple[np.ndarray, np.ndarray | None]:
+        """Un bloque completo: canción (si suena) + micros, para la sala y los cascos."""
+        t = self._mic_song_time()
+        if self.playing and self.tracks:
+            pa, iem = self.mix_routes(self.position, frames)
+            self.position += frames
+            if self.position >= self.length:
+                self.position = self.length
+                self.playing = False
+        else:
+            pa = np.zeros((frames, 2), np.float32)
+            iem = np.zeros((frames, 2), np.float32) if self.iem_active else None
             self.levels = {}
             self.master_level = 0.0
-            return
-        outdata[:] = self.mix(self.position, frames)
-        self.position += frames
-        if self.position >= self.length:
-            self.position = self.length
-            self.playing = False
+        if self.mic_enabled and mic_in is not None and len(mic_in):
+            r = self.route("mic")
+            cols = mic_in.shape[1] if mic_in.ndim == 2 else 1
+            for m in self.mics:
+                if m.chain is None:
+                    continue
+                mono = mic_in[:, min(m.channel, cols - 1)] if mic_in.ndim == 2 else mic_in
+                wet = m.chain.process(mono)
+                m.level = m.chain.level
+                if self.mic_monitor and m.gain > 0:
+                    wet *= m.gain
+                    k = len(wet)
+                    if r in ("both", "pa"):
+                        pa[:k] += wet
+                    if iem is not None and r in ("both", "iem"):
+                        iem[:k] += wet
+                if m.analyzer is not None:
+                    m.analyzer.rate = self.tempo
+                    m.analyzer.push(mono, t)
+        np.clip(pa, -1.0, 1.0, out=pa)
+        if iem is not None:
+            np.clip(iem, -1.0, 1.0, out=iem)
+            self.iem_level = float(np.abs(iem).max())
+        return pa, iem
 
-    def _mic_block(self, mono: np.ndarray, outdata, song_time: float | None) -> None:
-        chain = self.mic_chain
-        if chain is None:
-            return
-        wet = chain.process(mono)
-        self.mic_level = chain.level
-        if self.mic_monitor:
-            outdata[: len(wet)] += wet
-            np.clip(outdata, -1.0, 1.0, out=outdata)
-        if self.mic_analyzer is not None:
-            self.mic_analyzer.rate = self.tempo
-            self.mic_analyzer.push(mono, song_time)
+    def _write(self, outdata, pa: np.ndarray, iem: np.ndarray | None) -> None:
+        if outdata.shape[1] == 2 and not self._iem_same:
+            outdata[:] = pa
+        else:
+            outdata.fill(0)
+            c = min(self.pa_channel, outdata.shape[1] - 2)
+            outdata[:, c:c + 2] = pa
+            if iem is not None and self._iem_same:
+                ic = min(self.iem_channel, outdata.shape[1] - 2)
+                outdata[:, ic:ic + 2] += iem
+        if iem is not None and self._iem_stream is not None:
+            self._iem_fifo.append(iem)
 
     def _mic_song_time(self) -> float | None:
         """Instante de la canción que oía quien canta cuando entró al micro este bloque."""
@@ -470,38 +653,43 @@ class MultitrackPlayer:
 
     def _duplex_callback(self, indata, outdata, frames, _time, _status):
         with self._lock:
-            t = self._mic_song_time()
-            self._song_block(outdata, frames)
-            if self.mic_enabled:
-                ch = min(self.input_channel, indata.shape[1] - 1)
-                self._mic_block(indata[:, ch], outdata, t)
+            pa, iem = self._render(frames, indata if self.mic_enabled else None)
+            self._write(outdata, pa, iem)
 
     def _input_callback(self, indata, frames, _time, _status):
-        ch = min(self.input_channel, indata.shape[1] - 1)
-        self._mic_fifo.append(indata[:, ch].copy())
+        self._mic_fifo.append(indata.copy())
 
     def _callback(self, outdata, frames, _time, _status):
         with self._lock:
-            t = self._mic_song_time()
-            self._song_block(outdata, frames)
-            if self.mic_enabled and self._in_stream is not None:
-                mono = self._take_fifo(frames)
-                if mono is not None:
-                    self._mic_block(mono, outdata, t)
+            mic = self._take(self._mic_fifo, frames) if (self.mic_enabled and self._in_stream is not None) else None
+            pa, iem = self._render(frames, mic)
+            self._write(outdata, pa, iem)
             if not self.playing and not self.mic_enabled:
                 raise sd.CallbackStop()
 
-    def _take_fifo(self, frames: int) -> np.ndarray | None:
-        if not self._mic_fifo:
+    def _iem_callback(self, outdata, frames, _time, _status):
+        block = self._take(self._iem_fifo, frames, pad=True)
+        if block is None:
+            outdata.fill(0)
+        else:
+            outdata[:] = block
+
+    @staticmethod
+    def _take(fifo: collections.deque, frames: int, pad: bool = False) -> np.ndarray | None:
+        """Saca de la cola hasta `frames` muestras (lo que sobra vuelve a la cola)."""
+        if not fifo:
             return None
-        while len(self._mic_fifo) > 6:  # la entrada va por delante: no acumular retraso
-            self._mic_fifo.popleft()
+        while len(fifo) > 6:  # la otra parte va por delante: no acumular retraso
+            fifo.popleft()
         parts, n = [], 0
-        while self._mic_fifo and n < frames:
-            part = self._mic_fifo.popleft()
-            if n + len(part) > frames:  # lo que sobra vuelve a la cola
-                self._mic_fifo.appendleft(part[frames - n:])
+        while fifo and n < frames:
+            part = fifo.popleft()
+            if n + len(part) > frames:
+                fifo.appendleft(part[frames - n:])
                 part = part[: frames - n]
             parts.append(part)
             n += len(part)
-        return np.concatenate(parts)
+        out = np.concatenate(parts)
+        if pad and n < frames:
+            out = np.concatenate([out, np.zeros((frames - n,) + out.shape[1:], out.dtype)])
+        return out

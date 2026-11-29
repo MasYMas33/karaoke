@@ -61,13 +61,20 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 - **Oírme por los altavoces**: desmárcalo si ya te oyes por una mesa de mezclas; el micro se sigue analizando para la puntuación.
 - **Guía de tono** en la pantalla de karaoke: las notas de la voz original pasan de derecha a izquierda y tu voz se dibuja encima, **en verde cuando afinas**. Se calcula sola de la pista de voz separada la primera vez que cantas la canción (unos segundos) y se guarda.
 - **Puntuación** de 0 a 10.000 con **estrellas**, en directo abajo a la izquierda y en grande al terminar, con el **récord** de la canción. Cantar una octava más grave o más aguda vale igual. **Dificultad** (Fácil, Normal, Difícil) y **ajuste de retardo** por si la puntuación va desfasada.
+- **Dos salidas (0.8.2)**: en **Ajustes > Audio > Cascos** elige otra tarjeta o «la misma tarjeta que la sala, otros canales» (por ejemplo sala en 1-2 y cascos en 3-4). En el **Mezclador**, cada pista se manda a **Ambas**, **Sala** o **Cascos** (por ejemplo la voz guía solo en los cascos) y hay un volumen propio para los cascos.
+- **Varios micros a la vez (0.8.2)**: de 1 a 4, cada uno en un canal de la entrada, con su nombre, su volumen, su rastro de color en la guía de tono y su puntuación. Al terminar sale la tabla del **duelo** con el ganador.
+- **Auto-tune (0.8.2)**: lleva tu voz a la nota más cercana de la escala, con **fuerza** y **velocidad** (rápido = efecto robot). La tonalidad puede ser una fija o **la de la canción**, que la app detecta sola en la voz original. Presets «Auto-tune suave» y «Auto-tune robot».
 - Atajos nuevos en la pantalla de karaoke: **Ctrl+M** micrófono sí/no, **E** siguiente efecto del micro, **T** guía de tono sí/no.
 
-![Micrófono](docs/captura_microfono.png)
+![Micrófono](docs/captura_microfonos.png)
 
 ![Guía de tono](docs/captura_guia_tono.png)
 
 ![Puntuación](docs/captura_puntuacion.png)
+
+![Duelo de dos micros](docs/captura_duelo.png)
+
+![Pistas a los cascos](docs/captura_mezclador_cascos.png)
 
 ### Vídeos, tono y velocidad (fase 5)
 - **Vídeo de la canción**: si junto al audio hay un vídeo con el mismo nombre (`Canción.mp3` y `Canción.mp4`), la app lo encuentra sola. También puedes elegirlo a mano en la ficha de la canción con **Vídeo… > Elegir vídeo…** (MP4, MKV, WEBM, AVI, MOV…). El vídeo va siempre al ritmo de la canción: si saltas, pausas o cambias la velocidad, te sigue. Su sonido no se usa (suenan las pistas separadas).

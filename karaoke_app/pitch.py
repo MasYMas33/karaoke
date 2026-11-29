@@ -195,6 +195,7 @@ class Reference:
         v = self.midi[self.voiced]
         self.low = float(np.percentile(v, 3)) if len(v) else 55.0
         self.high = float(np.percentile(v, 97)) if len(v) else 72.0
+        self.key = detect_key(self.midi)
 
     @property
     def has_voice(self) -> bool:
@@ -331,3 +332,36 @@ class MicAnalyzer:
         self.last_midi = float(midi[-1]) if len(midi) else float("nan")
         self.last_level = float(rms[-1]) if len(rms) else 0.0
         return midi
+
+
+# ---- tonalidad ---------------------------------------------------------------------------------
+# Perfiles de Krumhansl-Kessler (peso de cada grado en una tonalidad mayor y menor)
+_MAJOR = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
+_MINOR = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
+
+
+@dataclass
+class Key:
+    tonic: int        # 0 = Do … 11 = Si
+    mode: str         # "mayor" | "menor"
+    confidence: float
+
+    @property
+    def label(self) -> str:
+        return f"{NOTE_NAMES[self.tonic]} {self.mode}"
+
+
+def detect_key(midi: np.ndarray) -> Key | None:
+    """Tonalidad a partir del contorno de la voz (cuánto tiempo suena cada nota)."""
+    m = np.asarray(midi, dtype=float)
+    m = m[~np.isnan(m)]
+    if len(m) < 100:
+        return None
+    hist = np.bincount(np.round(m).astype(int) % 12, minlength=12).astype(float)
+    best = None
+    for mode, prof in (("mayor", _MAJOR), ("menor", _MINOR)):
+        for tonic in range(12):
+            r = float(np.corrcoef(hist, np.roll(prof, tonic))[0, 1])
+            if best is None or r > best.confidence:
+                best = Key(tonic, mode, r)
+    return best

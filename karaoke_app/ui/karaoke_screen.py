@@ -61,7 +61,8 @@ SHADOW = QColor(0, 0, 0, 170)
 NEXT_TURN_DELAY = 10.0  # segundos entre una canción y el siguiente turno
 HINTS = ("Espacio pausa · G voz guía · ←/→ 5 s · M mezclador · N siguiente turno · T guía de tono · "
          "Ctrl+↑/↓ tono · Ctrl+←/→ velocidad · V vídeo · F11 pantalla completa · clic derecho: todo")
-HIT = QColor(110, 235, 150)          # tono acertado
+HIT = QColor(110, 235, 150)          # tono acertado (micro 1)
+MIC_COLORS = [HIT, QColor(90, 200, 255), QColor(255, 175, 80), QColor(200, 150, 255)]  # un color por micro
 MISS = QColor(255, 255, 255, 200)    # tono fuera
 NOTE_BAR = QColor(255, 255, 255, 85)
 NOTE_NOW = QColor(255, 110, 199, 190)
@@ -280,15 +281,19 @@ class KaraokeCanvas(QWidget):
         # Rastro de quien canta (llevado a la octava de la guía)
         if self.mic_on:
             r = max(2.5, bar_h * 0.42)
-            for tt, m, hit in ses.trail_since(t - GUIDE_PAST):
-                if m != m or tt > t + 0.05:  # NaN: sin voz
-                    continue
-                target = ref.at(tt)
-                if target != target:
-                    target = (lo + hi) / 2
-                shown = target + fold(m - target)
-                p.setBrush(HIT if hit else MISS)
-                p.drawEllipse(QPointF(x_of(tt), y_of(min(hi, max(lo, float(shown))))), r, r)
+            n_mics = len(ses.trails)
+            for i in range(n_mics):
+                color = MIC_COLORS[i % len(MIC_COLORS)]
+                miss = MISS if n_mics == 1 else QColor(color.red(), color.green(), color.blue(), 90)
+                for tt, m, hit in ses.trail_since(t - GUIDE_PAST, i):
+                    if m != m or tt > t + 0.05:  # NaN: sin voz
+                        continue
+                    target = ref.at(tt)
+                    if target != target:
+                        target = (lo + hi) / 2
+                    shown = target + fold(m - target)
+                    p.setBrush(color if hit else miss)
+                    p.drawEllipse(QPointF(x_of(tt), y_of(min(hi, max(lo, float(shown))))), r, r)
         # Línea de "ahora"
         p.setPen(QPen(QColor(255, 255, 255, 120), max(1.0, h * 0.002)))
         p.drawLine(QPointF(x_now, lane.y() + 4), QPointF(x_now, lane.bottom() - 4))
@@ -320,22 +325,40 @@ class KaraokeCanvas(QWidget):
 
     def _paint_score(self, p: QPainter, w: float, h: float) -> None:
         ses = self.session
-        rating = ses.live_score if ses is not None else None
-        if rating is None:
+        scores = ses.live_scores if ses is not None else []
+        if not scores:
             return
-        f = _font(h * 0.034)
-        text = f"{rating.score:,}".replace(",", ".")
         pad = w * 0.025
-        self._text(p, QRectF(pad, h * 0.83, w * 0.3, h * 0.05), text, f, TEXT, Qt.AlignLeft | Qt.AlignVCenter)
         size = h * 0.024
         step = QFontMetricsF(_font(size)).horizontalAdvance("★") * 1.05
-        self._stars(p, QPointF(pad + step * 2.5, h * 0.885), size, rating.stars)
+        if len(scores) == 1:
+            rating = scores[0][2]
+            text = f"{rating.score:,}".replace(",", ".")
+            self._text(p, QRectF(pad, h * 0.83, w * 0.3, h * 0.05), text, _font(h * 0.034), TEXT,
+                       Qt.AlignLeft | Qt.AlignVCenter)
+            self._stars(p, QPointF(pad + step * 2.5, h * 0.885), size, rating.stars)
+            return
+        # Varios micros: una fila por micro, con su color
+        row = h * 0.045
+        y0 = h * 0.9 - row * len(scores)
+        f = _font(h * 0.026)
+        for k, (i, name, rating) in enumerate(scores):
+            y = y0 + k * row
+            color = MIC_COLORS[i % len(MIC_COLORS)]
+            p.setPen(Qt.NoPen)
+            p.setBrush(color)
+            p.drawEllipse(QPointF(pad + h * 0.01, y + row / 2), h * 0.009, h * 0.009)
+            label = f"{name or f'Micro {i + 1}'}  {rating.score:,}".replace(",", ".")
+            self._text(p, QRectF(pad + h * 0.028, y, w * 0.3, row), label, f, TEXT, Qt.AlignLeft | Qt.AlignVCenter)
 
     def _paint_result(self, p: QPainter, w: float, h: float, y: float) -> float:
         """Nota final de la canción. Devuelve dónde acaba (para colocar lo de debajo)."""
-        res = self.session.result if self.session is not None else None
-        if res is None:
+        results = self.session.results if self.session is not None else []
+        if not results:
             return y
+        if len(results) > 1:
+            return self._paint_results_table(p, w, h, y, results)
+        res = results[0]
         r = res.rating
         who = f"{res.singer}: " if res.singer else ""
         self._text(p, QRectF(0, y, w, h * 0.05), f"{who}{r.label}", _font(h * 0.036), TEXT)
@@ -352,6 +375,26 @@ class KaraokeCanvas(QWidget):
         if extra:
             self._text(p, QRectF(0, y + h * 0.215, w, h * 0.04), extra, _font(h * 0.026, False), MUTED)
         return y + h * 0.27
+
+    def _paint_results_table(self, p: QPainter, w: float, h: float, y: float, results) -> float:
+        """Duelo: la nota de cada micro, la mejor primero."""
+        ranked = sorted(enumerate(results), key=lambda x: -x[1].rating.score)
+        win = ranked[0][1]
+        tie = len(ranked) > 1 and ranked[1][1].rating.score == win.rating.score
+        title = "¡Empate!" if tie else f"¡Gana {win.singer}!"
+        self._text(p, QRectF(0, y, w, h * 0.07), title, _font(h * 0.055), ACCENT)
+        row = h * 0.075
+        size = h * 0.03
+        step = QFontMetricsF(_font(size)).horizontalAdvance("★") * 1.05
+        for k, (i, res) in enumerate(ranked):
+            yy = y + h * 0.09 + k * row
+            color = MIC_COLORS[i % len(MIC_COLORS)]
+            self._text(p, QRectF(w * 0.18, yy, w * 0.3, row), res.singer, _font(h * 0.04), color,
+                       Qt.AlignLeft | Qt.AlignVCenter)
+            self._text(p, QRectF(w * 0.42, yy, w * 0.17, row), f"{res.rating.score:,}".replace(",", "."),
+                       _font(h * 0.045), TEXT, Qt.AlignRight | Qt.AlignVCenter)
+            self._stars(p, QPointF(w * 0.62 + step * 2.5, yy + row / 2), size, res.rating.stars)
+        return y + h * 0.09 + row * len(ranked) + h * 0.02
 
     def _paint_header(self, p: QPainter, w: float, h: float) -> None:
         if self.duration > 0:
@@ -509,7 +552,7 @@ class KaraokeCanvas(QWidget):
                    QColor(0, 0, 0, 140), TEXT)
 
     def _paint_finished(self, p: QPainter, w: float, h: float) -> None:
-        if self.session is not None and self.session.result is not None:
+        if self.session is not None and self.session.results:
             if not self.next_turn:
                 y = self._paint_result(p, w, h, h * 0.27)
                 self._text(p, QRectF(0, y + h * 0.04, w, h * 0.05),
