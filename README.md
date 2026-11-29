@@ -88,6 +88,13 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 
 ![Tono y velocidad](docs/captura_tono_velocidad.png)
 
+### Sincronización más fiable (0.11)
+- **Comodín para lo que no está en la letra**: los «uh, yeah», los coros repetidos que no se escribieron y las improvisaciones ya no estiran las palabras de al lado; la IA los deja aparte.
+- **Líneas que se buscan otra vez**: si una línea de un LRC sale con poca confianza, se busca en una ventana más ancha (2,5 s a cada lado) y se queda la mejor. Y si todas las líneas de un LRC de internet llegan desplazadas lo mismo (otra edición de la canción, intro más larga…), la app lo nota comparando con lo que oye Whisper y las mueve antes de sincronizar.
+- **Modelo MMS de Meta** para colocar las palabras en inglés y en los idiomas con letras latinas que no tienen modelo propio (antes se repartían a ojo). Se descarga la primera vez (1,2 GB). En **Ajustes > Letra > Colocar las palabras con** puedes usarlo también para español, o volver al modelo propio de cada idioma. Si no se puede descargar, se usa el de antes.
+- **Los números se leen en palabras** al sincronizar («24» se busca como «veinticuatro»); en pantalla sigue saliendo «24».
+- **Corregir tiempos** avisa de **qué líneas revisar** (en naranja, con el motivo al pasar el ratón: confianza baja, palabras sin encontrar, que duran demasiado, aplastadas o puestas en un silencio). **R** salta a la siguiente y **A** (**Colocar con IA**) vuelve a colocar las palabras de las líneas elegidas cerca de donde están; lo normal es marcar con **K** dónde empieza la línea y pulsar **A**.
+
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
 

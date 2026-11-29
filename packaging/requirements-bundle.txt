@@ -28,3 +28,4 @@ requests
 onnxruntime
 # Letra: Whisper y wav2vec2 (los modelos se descargan desde la app la primera vez)
 transformers>=4.56
+num2words>=0.5.13  # 0.11: los números de la letra se leen en palabras al sincronizar

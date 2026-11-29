@@ -454,6 +454,7 @@ class JobQueue(QObject):
             progress=span(0.45, 1.0) if transcript is not None else emit,
             cancel_event=self._cancel,
             whisper_model=st.whisper_model,
+            align_mode=getattr(st, "align_mode", "auto"),
         )
         if lyr is not None:
             result.match = lyr.match
@@ -504,4 +505,10 @@ class JobQueue(QObject):
         chosen.match = m.similarity
         if not chosen.has_line_times():
             lyrics_verify.place_lines(chosen, tr, m)
+        else:
+            # LRC de otra edición de la canción: todas las líneas desplazadas lo mismo
+            offset = lyrics_verify.line_offset(chosen, tr, m)
+            if offset:
+                print(f"Letra: los tiempos del LRC van {offset:+.2f} s desplazados; se corrigen")
+                lyrics_verify.shift_lines(chosen, offset)
         return chosen

@@ -253,6 +253,19 @@ class SettingsDialog(QDialog):
         whisper_row.addWidget(QLabel("Reconocer la voz con"))
         whisper_row.addWidget(self.whisper, 1)
         lyr.addRow(whisper_row)
+        from ..alignment import ALIGN_MODES
+
+        self.align_mode = QComboBox()
+        for key, label in ALIGN_MODES.items():
+            self.align_mode.addItem(label, key)
+        self.align_mode.setCurrentIndex(max(0, self.align_mode.findData(settings.align_mode)))
+        self.align_mode.setToolTip("Qué modelo coloca cada palabra en su instante. MMS se descarga "
+                                   "la primera vez (1,2 GB). Si una canción sale peor, prueba otro "
+                                   "y vuelve a sincronizarla.")
+        align_row = QHBoxLayout()
+        align_row.addWidget(QLabel("Colocar las palabras con"))
+        align_row.addWidget(self.align_mode, 1)
+        lyr.addRow(align_row)
 
         buttons = QDialogButtonBox()
         buttons.addButton("Guardar", QDialogButtonBox.AcceptRole)
@@ -313,6 +326,7 @@ class SettingsDialog(QDialog):
         self.settings.auto_transcribe = self.auto_transcribe.isChecked()
         self.settings.verify_lyrics = self.verify_lyrics.isChecked()
         self.settings.whisper_model = self.whisper.currentData()
+        self.settings.align_mode = self.align_mode.currentData()
         self.settings.video_mode = self.video_mode.currentData()
         self.settings.video_folder = self.video_folder.text().strip()
         self.settings.video_dim = self.video_dim.value() / 100.0
