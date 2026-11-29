@@ -10,7 +10,8 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 - **Menú lateral** a la izquierda: la biblioteca en dos partes, **Por analizar** y **Analizadas** (pistas separadas y letra terminada, listas para cantar), con cuántas hay en cada una; **Canción** (letra y mezclador de la canción elegida), **Añadir música** (carpetas o archivos sueltos), el estado del motor de IA, **Ajustes** y **Buscar actualizaciones**.
 - **Biblioteca** en el centro: buscador, filtro (sin analizar, en cola, listas, con errores) y los botones **Añadir a la cola**, **Analizar primero**, **Analizar todo lo pendiente** y **Más acciones**. Los estados van en color: verde listo, rosa en cola o en marcha, rojo error.
 - **Marcar varias canciones** con las casillas (o **Marcar todas**; con Mayúsculas + clic marcas un tramo entero) y añadirlas de golpe con **Añadir N a la cola** o **Analizarlas primero**.
-- **Cola de análisis** siempre visible a la derecha, con una **barra de progreso de toda la cola**, el **tiempo que falta** y la hora a la que terminará. La estimación sale de lo que duran las canciones y se ajusta sola con lo que tarda tu ordenador.
+- **Cola de análisis** a la derecha, con una **barra de progreso de toda la cola**, el **tiempo que falta** y la hora a la que terminará. La estimación sale de lo que duran las canciones y se ajusta sola con lo que tarda tu ordenador.
+- **Ficha de la canción** en el mismo panel derecho: con los botones **Cola** y **Canción** de arriba cambias entre la cola y la información de la canción elegida (duración, archivo y carpeta, pistas separadas, modelo, origen e idioma de la letra y cuánto coincide con la voz). Al elegir una canción ya analizada se abre su ficha sola; las demás muestran la cola.
 - **Reproductor** siempre abajo: canción que suena, reproducir/pausa (barra espaciadora), posición, **Voz guía** y acceso al **Mezclador**.
 - **Ajustes** agrupados en Audio (salida, también ASIO), Separación de pistas y Letra.
 

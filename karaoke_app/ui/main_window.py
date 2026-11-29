@@ -46,6 +46,7 @@ from ..player import MultitrackPlayer, output_devices
 from ..separation import device_description
 from .folders import FolderScanner, FoldersDialog, QueuePanel
 from .lyrics_ui import LyricsPanel
+from .song_info import SongInfoPanel
 
 
 def fmt_time(seconds: float) -> str:
@@ -620,9 +621,38 @@ class MainWindow(QMainWindow):
         queue_box.setObjectName("queueBox")
         queue_box.setFixedWidth(300)
         qv = QVBoxLayout(queue_box)
-        qv.setContentsMargins(14, 16, 14, 12)
+        qv.setContentsMargins(14, 14, 14, 12)
+        # Interruptor del panel derecho: la cola de análisis o la ficha de la canción elegida
+        switch = QHBoxLayout()
+        switch.setSpacing(0)
+        self.side_group = QButtonGroup(self)
+        self.btn_side_queue = QPushButton("Cola")
+        self.btn_side_info = QPushButton("Canción")
+        for i, b in enumerate((self.btn_side_queue, self.btn_side_info)):
+            b.setObjectName("segButton")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setProperty("pos", "left" if i == 0 else "right")
+            self.side_group.addButton(b, i)
+            switch.addWidget(b)
+        self.btn_side_queue.setToolTip("Cola de análisis")
+        self.btn_side_info.setToolTip("Información de la canción elegida")
+        self.side_group.idClicked.connect(self._side_clicked)
+        qv.addLayout(switch)
+        qv.addSpacing(8)
+        self.side_stack = QStackedWidget()
         self.queue_panel = QueuePanel(self.library, self.jobs)
-        qv.addWidget(self.queue_panel)
+        self.info_panel = SongInfoPanel()
+        self.info_panel.play_requested.connect(self._play_selected)
+        self.info_panel.lyrics_requested.connect(lambda: (self.show_page(self.PAGE_SONG),
+                                                          self.tabs.setCurrentWidget(self.lyrics_panel)))
+        self.info_panel.mixer_requested.connect(lambda: (self.show_page(self.PAGE_SONG),
+                                                         self.tabs.setCurrentWidget(self.mixer_box)))
+        self.side_stack.addWidget(self.queue_panel)
+        self.side_stack.addWidget(self.info_panel)
+        qv.addWidget(self.side_stack, 1)
+        self._side_manual: int | None = None  # lo que eligió el usuario a mano para esta canción
+        self.show_side(0)
         main.addWidget(queue_box)
 
         outer.addLayout(main, 1)
@@ -669,6 +699,26 @@ class MainWindow(QMainWindow):
                 and song.lyrics_status in (lib.LYR_SYNCED, lib.LYR_MISSING)
                 and not self.jobs.is_busy(song.id))
 
+    SIDE_QUEUE, SIDE_INFO = 0, 1
+
+    def show_side(self, index: int) -> None:
+        """Panel derecho: 0 = cola de análisis, 1 = información de la canción."""
+        self.side_stack.setCurrentIndex(index)
+        self.side_group.button(index).setChecked(True)
+
+    def _side_clicked(self, index: int) -> None:
+        self._side_manual = index
+        self.show_side(index)
+
+    def _update_side_for(self, song) -> None:
+        """Al elegir una canción ya analizada se muestra su ficha; si no, la cola (salvo elección manual)."""
+        n = len(self.jobs.pending_songs()) + (1 if self.jobs.current_job else 0)
+        self.btn_side_queue.setText(f"Cola · {n}" if n else "Cola")
+        self.info_panel.set_song(song)
+        if self._side_manual is not None:
+            return
+        self.show_side(self.SIDE_INFO if song is not None and self._is_analyzed(song) else self.SIDE_QUEUE)
+
     def _open_song(self, play: bool = False) -> None:
         self.show_page(self.PAGE_SONG)
         if play:
@@ -688,6 +738,7 @@ class MainWindow(QMainWindow):
         songs = [s for s in self.library.all_songs(self.search.text().strip()) if self._passes_filter(s)]
         self.table.blockSignals(True)  # no confundir el relleno con marcar casillas
         self.table.setSortingEnabled(False)
+        self.table.clearSelection()  # las filas cambian de canción: se vuelve a marcar abajo por id
         self.table.setRowCount(len(songs))
         for row, song in enumerate(songs):
             values = [song.title, song.artist, fmt_time(song.duration), self._status_text(song),
@@ -1081,6 +1132,7 @@ class MainWindow(QMainWindow):
             self.player.unload()
             self.current_song = song
             self.btn_play.setText("Reproducir")
+            self._side_manual = None  # canción nueva: vuelve a decidir el panel solo
         self._update_detail()
 
     def _update_detail(self) -> None:
@@ -1088,6 +1140,7 @@ class MainWindow(QMainWindow):
         self.lyrics_panel.set_song(song, busy=bool(song and song.lyrics_status in (lib.LYR_QUEUED,
                                                                                   lib.LYR_WORKING)))
         self._update_now_playing(song)
+        self._update_side_for(song)
         if song is None:
             self.song_title.setText("Elige una canción")
             self.song_status.setText("Selecciona canciones y pulsa “Analizar” para separar las pistas y sincronizar la letra.")
@@ -1247,6 +1300,8 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def _queue_changed(self) -> None:
+        n = len(self.jobs.pending_songs()) + (1 if self.jobs.current_job else 0)
+        self.btn_side_queue.setText(f"Cola · {n}" if n else "Cola")
         # Actualizar la posición en cola de la columna Pistas sin reconstruir la tabla
         for row in range(self.table.rowCount()):
             item = self.table.item(row, 3)

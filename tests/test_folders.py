@@ -346,3 +346,52 @@ def test_mark_several_songs_and_add_to_queue(libdir):
     assert [L.get(s).title for s in q.pending_songs()] == ["Tres", "Dos", "Cuatro"]
     w.close()
     L.close()
+
+
+def test_side_panel_switches_queue_and_song_info(libdir):
+    """El panel derecho muestra la ficha de la canción analizada y se puede cambiar a la cola."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from karaoke_app import config
+    from karaoke_app import library as lib
+    from karaoke_app.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    L = lib.Library()
+    ids = [L.import_file(make_song(libdir / f"A - {n}.flac", seconds=2 + i)).id
+           for i, n in enumerate(["Uno", "Dos"])]
+    song = L.get(ids[0])
+    song.stems_dir.mkdir(parents=True, exist_ok=True)
+    for name in config.REQUIRED_STEMS:
+        make_song(song.stems_dir / f"{name}.flac", seconds=1)
+    L.update(ids[0], status=lib.SEPARATED, lyrics_status=lib.LYR_SYNCED)
+
+    q = _stopped_queue(L)
+    w = MainWindow(L, config.Settings(), q)
+    w.show()
+    app.processEvents()
+    assert w.side_stack.currentIndex() == w.SIDE_QUEUE  # sin canción elegida: la cola
+    w.table.selectRow(0)  # "Uno", analizada
+    app.processEvents()
+    assert w.side_stack.currentIndex() == w.SIDE_INFO and w.btn_side_info.isChecked()
+    assert w.info_panel.title.text() == "Uno"
+    assert w.info_panel.badge.text() == "Lista para cantar"
+    assert "Duración" in w.info_panel.details.text()
+    # El usuario cambia a la cola a mano y se queda ahí mientras siga en la misma canción
+    w.btn_side_queue.click()
+    assert w.side_stack.currentIndex() == w.SIDE_QUEUE
+    w._update_detail()
+    assert w.side_stack.currentIndex() == w.SIDE_QUEUE
+    w.btn_side_info.click()
+    assert w.side_stack.currentIndex() == w.SIDE_INFO
+    # Una canción sin analizar muestra la cola, pero su ficha sigue disponible
+    w.show_page(w.PAGE_TODO)
+    w.table.selectRow(0)
+    app.processEvents()
+    assert w.current_song.title == "Dos"
+    assert w.side_stack.currentIndex() == w.SIDE_QUEUE
+    w.btn_side_info.click()
+    assert w.info_panel.badge.text() == "Sin analizar"
+    w.close()
+    L.close()

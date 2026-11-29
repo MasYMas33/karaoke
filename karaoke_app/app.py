@@ -72,6 +72,17 @@ QFrame#queueBox QListWidget { border: none; background: transparent; }
 QFrame#queueBox QListWidget::item { padding: 6px 4px; border-bottom: 1px solid #25272b; }
 QFrame#queueBox QListWidget::item:selected { background: #3a2536; color: white; }
 
+QPushButton#segButton { border: 1px solid #3a3c41; background: #222327; color: #c9ccd1; padding: 7px 10px;
+    font-weight: 600; }
+QPushButton#segButton[pos="left"] { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+QPushButton#segButton[pos="right"] { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; }
+QPushButton#segButton:checked { background: #c846a0; color: white; border-color: #c846a0; }
+QLabel#infoTitle { font-size: 15pt; font-weight: 700; }
+QLabel#infoBadge { border-radius: 9px; padding: 3px 10px; font-weight: 600; background: #2f3136; color: #c9ccd1; }
+QLabel#infoBadge[state="ready"] { background: #1f3b2b; color: #5fd38d; }
+QLabel#infoBadge[state="partial"] { background: #3b331f; color: #f0b35a; }
+QLabel#infoDetails { padding-top: 4px; }
+QFrame#queueBox QScrollArea, QFrame#queueBox QScrollArea > QWidget > QWidget { background: transparent; }
 QLabel#queueTitle { font-size: 13pt; font-weight: 700; }
 QProgressBar#totalBar { background: #2f3136; border-radius: 4px; }
 QProgressBar#totalBar::chunk { background: #5fd38d; border-radius: 4px; }
