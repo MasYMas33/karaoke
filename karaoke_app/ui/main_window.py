@@ -136,9 +136,19 @@ class SettingsDialog(QDialog):
         self.search_online.setChecked(settings.search_online)
         self.auto_transcribe = QCheckBox("Si no aparece, transcribirla de la voz con Whisper")
         self.auto_transcribe.setChecked(settings.auto_transcribe)
+        self.verify_lyrics = QCheckBox("Comprobar la letra con lo que se canta y quedarse con la que cuadra")
+        self.verify_lyrics.setChecked(settings.verify_lyrics)
+        self.whisper = QComboBox()
+        from ..alignment import WHISPER_LABELS
+
+        for key, label in WHISPER_LABELS.items():
+            self.whisper.addItem(label, key)
+        self.whisper.setCurrentIndex(max(0, self.whisper.findData(settings.whisper_model)))
         form.addRow("Letra", self.auto_lyrics)
         form.addRow("", self.search_online)
         form.addRow("", self.auto_transcribe)
+        form.addRow("", self.verify_lyrics)
+        form.addRow("Reconocer la voz", self.whisper)
 
         buttons = QDialogButtonBox()
         buttons.addButton("Guardar", QDialogButtonBox.AcceptRole)
@@ -154,6 +164,8 @@ class SettingsDialog(QDialog):
         self.settings.auto_lyrics = self.auto_lyrics.isChecked()
         self.settings.search_online = self.search_online.isChecked()
         self.settings.auto_transcribe = self.auto_transcribe.isChecked()
+        self.settings.verify_lyrics = self.verify_lyrics.isChecked()
+        self.settings.whisper_model = self.whisper.currentData()
         self.settings.save()
 
 

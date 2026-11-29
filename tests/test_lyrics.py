@@ -392,14 +392,14 @@ def test_lyrics_job_searches_and_synchronizes(libdir, monkeypatch, tmp_path):
     monkeypatch.setattr(lyrics_search, "best_match", lambda *a, **k: found)
     calls = {}
 
-    def fake_sync(vocals, lyr, language="", device_pref="auto", progress=None, cancel_event=None):
+    def fake_sync(vocals, lyr, language="", device_pref="auto", progress=None, cancel_event=None, **k):
         calls["lyrics"], calls["language"] = lyr, language
         progress(0.5, "Analizando la voz…")
         alignment.even_spread(lyr, 20.0)
         return lyr
 
     monkeypatch.setattr(alignment, "synchronize", fake_sync)
-    q = jobs_mod.JobQueue(library, config.Settings())
+    q = jobs_mod.JobQueue(library, config.Settings(verify_lyrics=False))
     progress = []
     q.progress.connect(lambda sid, kind, f, m: progress.append((kind, m)))
     q.enqueue_lyrics(song.id)

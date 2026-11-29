@@ -82,7 +82,8 @@ class Line:
 class Lyrics:
     lines: list[Line] = field(default_factory=list)
     language: str = ""
-    source: str = ""  # manual | lrclib | lyrics.ovh | lrc | transcripcion
+    source: str = ""  # manual | lrclib | lyrics.ovh | lrc | etiquetas | transcripcion
+    match: float | None = None  # parecido con lo que se oye en la voz (0..1); None = sin comprobar
 
     # ---- consultas -------------------------------------------------------
     @property
@@ -149,7 +150,7 @@ class Lyrics:
 
     # ---- (de)serialización ----------------------------------------------
     def to_dict(self) -> dict:
-        return {"version": 1, "language": self.language, "source": self.source,
+        return {"version": 1, "language": self.language, "source": self.source, "match": self.match,
                 "lines": [asdict(line) for line in self.lines]}
 
     @classmethod
@@ -159,7 +160,7 @@ class Lyrics:
             words = [Word(w.get("text", ""), w.get("start"), w.get("end"), w.get("score"))
                      for w in ld.get("words", [])]
             lines.append(Line(ld.get("text", ""), words, ld.get("start"), ld.get("end"), bool(ld.get("stanza"))))
-        return cls(lines, data.get("language", ""), data.get("source", ""))
+        return cls(lines, data.get("language", ""), data.get("source", ""), data.get("match"))
 
     def save(self, folder: Path) -> Path:
         path = Path(folder) / LYRICS_FILE
@@ -188,11 +189,28 @@ def split_words(text: str, language: str = "") -> list[str]:
     return text.split()
 
 
+_REPEAT = re.compile(r"\s*[\(\[]?\s*(?:x|×)\s*(\d)\s*[\)\]]?\s*$"
+                     r"|\s*[\(\[]\s*(\d)\s*(?:x|×|veces|times)\s*[\)\]]\s*$", re.I)
+
+
+def expand_repeats(text: str) -> str:
+    """Convierte «Te quiero (x2)» en la línea repetida dos veces (porque se canta dos veces)."""
+    out = []
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        m = _REPEAT.search(line)
+        if m and line[: m.start()].strip():
+            n = int(m.group(1) or m.group(2))
+            out += [line[: m.start()].rstrip()] * max(1, min(n, 8))
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def from_text(text: str, language: str = "", source: str = "manual") -> Lyrics:
     """Convierte letra pegada (una línea por verso, líneas en blanco entre estrofas)."""
     lines: list[Line] = []
     pending_stanza = False
-    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    for raw in expand_repeats(text).split("\n"):
         stripped = raw.strip()
         if not stripped or _SECTION_RE.match(stripped):
             pending_stanza = bool(lines)

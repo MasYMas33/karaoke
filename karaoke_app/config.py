@@ -65,6 +65,8 @@ class Settings:
     search_online: bool = True    # buscar la letra en LRCLIB / lyrics.ovh
     auto_transcribe: bool = True  # si no aparece, transcribirla de la voz con Whisper
     music_folders: list = field(default_factory=list)  # carpetas que forman la biblioteca
+    verify_lyrics: bool = True    # comprobar la letra contra lo que se canta y elegir la que cuadra
+    whisper_model: str = "turbo"  # turbo (rápido) | large-v3 (máxima precisión)
 
     @classmethod
     def load(cls) -> "Settings":
