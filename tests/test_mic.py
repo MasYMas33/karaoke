@@ -352,7 +352,10 @@ def test_mic_page_and_karaoke_guide(libdir, monkeypatch):
     p.playing = False
     k.tick()
     res = w.singing.result
-    assert res is not None and res.singer == "Beto" and res.rating.score == live.score
+    sc = w.singing.scorer
+    diag = (sc.chances if sc else None, w.singing._saved, settings.scoring, p.length, p.position, p.playing)
+    assert res is not None, diag
+    assert res.singer == "Beto" and res.rating.score == live.score
     assert w.singing.book.best(song.id)["score"] == live.score
     c.grab().save(str(out / "karaoke_puntuacion.png"))
     # Teclas: T oculta la guía, Ctrl+M apaga el micro

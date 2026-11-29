@@ -108,9 +108,9 @@ class SingSession:
         finished = bool(p.length) and p.position >= p.length and not p.playing
         if not finished or self._saved or self.scorer is None or not self.settings.scoring:
             return
-        self._saved = True
         if self.scorer.chances < 200:  # menos de 2 s cantados: no se apunta
             return
+        self._saved = True
         rating = self.scorer.rating
         best = self.book.best(self.song_id) if self.song_id is not None else None
         if self.song_id is not None:
