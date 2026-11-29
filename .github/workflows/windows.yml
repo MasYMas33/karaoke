@@ -2,7 +2,8 @@ name: Instalador de Windows
 
 on:
   push:
-    branches: [main]
+    # main: cada versión nueva se publica sola. publicar: para sacar una versión antes de fusionar.
+    branches: [main, publicar]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -57,8 +58,12 @@ jobs:
           name: KaraokeIA-Setup-${{ steps.version.outputs.value }}
           path: build/installer/*.exe
           if-no-files-found: error
-      - name: Publicar versión (solo con etiqueta v*)
-        if: github.ref_type == 'tag'
+      - name: Publicar versión (etiqueta v*, o push a main/publicar)
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.version.outputs.value }}
+          name: Karaoke IA ${{ steps.version.outputs.value }}
+          target_commitish: ${{ github.sha }}
+          make_latest: "true"
           files: build/installer/*.exe
