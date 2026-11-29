@@ -156,3 +156,33 @@ def test_ui_folders_and_queue(libdir, monkeypatch):
     w.grab().save(str(libdir / "ui_cola.png"))
     w.close()
     L.close()
+
+
+def test_queue_survives_restart(libdir, monkeypatch):
+    """La cola se guarda en disco y al volver a abrir se retoma en el mismo orden."""
+    from karaoke_app import library as lib
+    from karaoke_app.jobs import LYRICS, SEPARATE
+
+    L = lib.Library()
+    a = L.import_file(make_song(libdir / "A - Uno.flac")).id
+    b = L.import_file(make_song(libdir / "A - Dos.flac", seconds=2)).id
+    c = L.import_file(make_song(libdir / "A - Tres.flac", seconds=2.5)).id
+    q = _stopped_queue(L, auto_lyrics=False)
+    q._stopping = False  # el hilo ya no corre, pero los cambios se guardan
+    for sid in (a, b, c):
+        q.enqueue_analysis(sid)
+    q.move_song(c, 0)
+    q._enqueue(LYRICS, a)
+    q.cancel(b)
+    q.shutdown()  # cerrar la app no borra la cola guardada
+    L.close()
+
+    L = lib.Library()  # al reabrir, lo que estaba en cola vuelve a "importada"…
+    assert L.get(c).status == lib.IMPORTED
+    q2 = _stopped_queue(L, auto_lyrics=False)
+    q2._stopping = False
+    assert q2.restore() == 2  # …y la cola lo vuelve a poner en su sitio
+    assert q2.pending_jobs() == [(SEPARATE, c), (SEPARATE, a), (LYRICS, a)]
+    assert L.get(c).status == lib.QUEUED
+    assert q2.lyrics_follows(c)  # "Analizar" seguía pidiendo la letra después
+    L.close()

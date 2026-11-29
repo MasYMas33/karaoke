@@ -18,7 +18,7 @@ El plan completo está en [PLAN.md](PLAN.md).
 ### Carpetas de música y cola de análisis
 - **Carpetas de música…**: elige las carpetas donde tienes tus canciones. Todos los MP3 y FLAC (también en subcarpetas) aparecen en la biblioteca **sin copiarse**: la app los lee desde donde están. Se revisan al abrir la app y con **Revisar ahora**. Soltar una carpeta en la ventana la añade también.
 - Las canciones nuevas **no se analizan solas**. Selecciónalas y pulsa **Analizar** (separa las pistas y sincroniza la letra) o **Analizar todo lo pendiente**. Con el botón derecho también puedes **Analizar a continuación**.
-- **Cola de análisis** bajo la biblioteca: muestra qué se está haciendo y qué viene después. Cambia el orden arrastrando o con **Poner la primera**, **Subir**, **Bajar** y **Quitar de la cola**. Cada canción queda lista (pistas y letra) antes de pasar a la siguiente.
+- **Cola de análisis** bajo la biblioteca: muestra qué se está haciendo y qué viene después. Cambia el orden arrastrando o con **Poner la primera**, **Subir**, **Bajar** y **Quitar de la cola**. Cada canción queda lista (pistas y letra) antes de pasar a la siguiente. La cola **se guarda**: si cierras la app, al abrirla sigue por donde iba y en el mismo orden (la canción que estaba a medias empieza de nuevo).
 - El filtro junto al buscador muestra **Sin analizar**, **En cola**, **Listas para cantar** o **Con errores**.
 - Si borras de la biblioteca una canción de una carpeta de música, tu archivo no se toca y no vuelve a aparecer al revisar (impórtala a mano si la quieres de nuevo).
 

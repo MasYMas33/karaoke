@@ -4,11 +4,13 @@ Un único hilo de trabajo, porque todos los trabajos usan la misma GPU.
 """
 from __future__ import annotations
 
+import json
 import threading
 import traceback
 
 from PySide6.QtCore import QObject, Signal
 
+from . import config
 from . import library as lib
 from .config import Settings
 from .separation import Cancelled, separate
@@ -65,7 +67,7 @@ class JobQueue(QObject):
             else:
                 self._order.append(job)
             self._cond.notify()
-        self.queue_changed.emit()
+        self._changed()
         return True
 
     def enqueue_separation(self, song_id: int, front: bool = False) -> None:
@@ -131,14 +133,14 @@ class JobQueue(QObject):
             songs.insert(new_index, song_id)
             rank = {sid: i for i, sid in enumerate(songs)}
             self._order.sort(key=lambda job: rank[job[1]])  # estable: respeta separar → letra
-        self.queue_changed.emit()
+        self._changed()
 
     def set_song_order(self, song_ids: list[int]) -> None:
         """Reordena la cola según `song_ids` (las que no aparezcan quedan detrás, en su orden)."""
         with self._cond:
             rank = {sid: i for i, sid in enumerate(song_ids)}
             self._order.sort(key=lambda job: rank.get(job[1], len(rank)))
-        self.queue_changed.emit()
+        self._changed()
 
     def queue_position(self, song_id: int) -> int | None:
         """Posición (1, 2, 3…) de la canción en la cola, o None si no está."""
@@ -163,7 +165,7 @@ class JobQueue(QObject):
             self._restore(job)
             self.status_changed.emit(song_id)
         if removed:
-            self.queue_changed.emit()
+            self._changed()
 
     def _restore(self, job: tuple[str, int]) -> None:
         kind, song_id = job
@@ -177,6 +179,53 @@ class JobQueue(QObject):
             status = (lib.LYR_SYNCED if lyr and lyr.is_synced() else
                       lib.LYR_TEXT if lyr and lyr.lines else lib.LYR_NONE)
             self.library.set_lyrics_status(song_id, status)
+
+    # ---- cola guardada en disco --------------------------------------------
+    @staticmethod
+    def queue_path():
+        return config.DB_PATH.with_name("cola.json")
+
+    def _changed(self) -> None:
+        self._save()
+        self.queue_changed.emit()
+
+    def _save(self) -> None:
+        """Guarda la cola (con el trabajo en curso delante) para retomarla al volver a abrir la app."""
+        with self._cond:
+            if self._stopping:
+                return  # al cerrar se conserva la cola tal cual estaba
+            jobs = ([self._current] if self._current else []) + list(self._order)
+            data = {"jobs": [[k, sid] for k, sid in jobs], "lyrics_after": sorted(self._lyrics_after)}
+        try:
+            path = self.queue_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            tmp.replace(path)
+        except OSError as exc:
+            print("No se pudo guardar la cola:", exc)
+
+    def restore(self) -> int:
+        """Vuelve a poner en cola lo que quedó pendiente al cerrar. Devuelve cuántas canciones."""
+        try:
+            data = json.loads(self.queue_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0
+        self._lyrics_after |= {int(s) for s in data.get("lyrics_after", [])}
+        songs = set()
+        for kind, sid in data.get("jobs", []):
+            song = self.library.get(int(sid))
+            if song is None:
+                continue
+            if kind == SEPARATE:
+                self.enqueue_separation(song.id)
+            elif kind in (LYRICS, TRANSCRIBE):
+                self.enqueue_lyrics(song.id, transcribe=(kind == TRANSCRIBE))
+            else:
+                continue
+            songs.add(song.id)
+        self._lyrics_after &= songs
+        return len(songs)
 
     def shutdown(self) -> None:
         self._cancel.set()
@@ -195,11 +244,12 @@ class JobQueue(QObject):
                 job = self._order.pop(0)
                 self._current = job  # antes de quitarlo de pendientes: nunca parece "libre" a medias
                 self._pending.discard(job)
-            self.queue_changed.emit()
+            self._changed()
             kind, song_id = job
             song = self.library.get(song_id)
             if song is None:
                 self._current = None
+                self._save()
                 continue
             self._cancel.clear()
             try:
@@ -221,6 +271,7 @@ class JobQueue(QObject):
                     self.failed.emit(song_id, kind, msg)
             finally:
                 self._current = None
+                self._save()
                 self.status_changed.emit(song_id)
 
     @staticmethod

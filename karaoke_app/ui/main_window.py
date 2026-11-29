@@ -634,6 +634,7 @@ class MainWindow(QMainWindow):
         dlg.exec()
         self._update_engine_status()
         if dlg.succeeded:
+            self.jobs.restore()  # la cola guardada que no se pudo empezar sin motor
             # Reintentar las canciones que fallaron por falta del motor
             for song in self.library.all_songs():
                 if song.status == lib.ERROR and "motor de IA" in song.error:
