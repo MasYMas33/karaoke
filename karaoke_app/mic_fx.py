@@ -37,6 +37,11 @@ class FxParams:
     reverb_size: float = 0.6     # 0..1 (habitación pequeña … catedral)
     reverb_damp: float = 0.4     # 0..1 (brillante … apagada)
     reverb_mix: float = 0.22
+    tune_on: bool = False        # auto-tune
+    tune_key: int = -1           # tónica 0..11 (Do..Si); -1 = la tonalidad detectada de la canción
+    tune_scale: str = "mayor"    # mayor | menor | cromatica
+    tune_strength: float = 0.8   # 0..1: cuánto se corrige
+    tune_speed: float = 60.0     # ms hasta llegar a la nota (bajo = efecto robótico)
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "FxParams":
@@ -63,6 +68,10 @@ FX_PRESETS: dict[str, dict] = {
                    "reverb_size": 0.5, "reverb_mix": 0.18},
     "Estadio": {"echo_on": True, "echo_ms": 450.0, "echo_feedback": 0.45, "echo_mix": 0.25,
                 "reverb_size": 0.95, "reverb_damp": 0.25, "reverb_mix": 0.35},
+    "Auto-tune suave": {"tune_on": True, "tune_strength": 0.6, "tune_speed": 90.0, "reverb_size": 0.45,
+                        "reverb_mix": 0.18},
+    "Auto-tune robot": {"tune_on": True, "tune_strength": 1.0, "tune_speed": 5.0, "tune_scale": "cromatica",
+                        "reverb_mix": 0.12},
     "Radio": {"eq_low": -12.0, "eq_mid": 6.0, "eq_high": -6.0, "reverb_on": False, "comp_ratio": 6.0},
 }
 
@@ -230,8 +239,105 @@ class Reverb:
         return acc.T * 3.0
 
 
+SCALES = {
+    "mayor": (0, 2, 4, 5, 7, 9, 11),
+    "menor": (0, 2, 3, 5, 7, 8, 10),
+    "cromatica": tuple(range(12)),
+}
+SCALE_LABELS = {"mayor": "Mayor", "menor": "Menor", "cromatica": "Cromática (todas las notas)"}
+
+
+def nearest_in_scale(midi: float, tonic: int, scale: str) -> float:
+    """La nota de la escala más cercana a `midi`."""
+    steps = SCALES.get(scale, SCALES["cromatica"])
+    base = math.floor(midi) - 12
+    best, dist = round(midi), 99.0
+    for octave_note in range(base, base + 26):
+        if (octave_note - tonic) % 12 in steps and abs(octave_note - midi) < dist:
+            best, dist = octave_note, abs(octave_note - midi)
+    return float(best)
+
+
+class PitchShifter:
+    """Cambio de tono en tiempo real con dos cabezas de lectura que se cruzan (tipo «cinta giratoria»).
+
+    Suena natural para correcciones pequeñas (las del auto-tune, ±2 semitonos). Añade ~20 ms de retraso.
+    """
+
+    def __init__(self, sr: int, window_ms: float = 40.0):
+        self.sr = sr
+        self.win = max(64, int(sr * window_ms / 1000.0))
+        self.size = 1 << int(math.ceil(math.log2(self.win * 4 + 8192)))
+        self.buf = np.zeros(self.size)
+        self.wpos = 0          # muestras escritas en total
+        self.phase = 0.0
+
+    def process(self, x: np.ndarray, ratio: float) -> np.ndarray:
+        n = len(x)
+        if n == 0:
+            return x
+        idx = (self.wpos + np.arange(n)) % self.size
+        self.buf[idx] = x
+        inc = (1.0 - ratio) / self.win
+        ph1 = (self.phase + inc * np.arange(1, n + 1)) % 1.0
+        self.phase = float(ph1[-1])
+        ph2 = (ph1 + 0.5) % 1.0
+        now = self.wpos + np.arange(n)
+        out = np.zeros(n)
+        for ph in (ph1, ph2):
+            delay = 2.0 + ph * self.win
+            pos = now - delay
+            i0 = np.floor(pos).astype(np.int64)
+            frac = pos - i0
+            a = self.buf[i0 % self.size]
+            b = self.buf[(i0 + 1) % self.size]
+            out += (a + (b - a) * frac) * np.sin(np.pi * ph) ** 2
+        self.wpos += n
+        return out
+
+
+class AutoTune:
+    """Lleva la voz a la nota más cercana de la escala, con la fuerza y la velocidad elegidas."""
+
+    def __init__(self, sr: int):
+        self.sr = sr
+        self.shifter = PitchShifter(sr)
+        self.frame = int(sr * 0.04)
+        self.hist = np.zeros(self.frame)
+        self.shift = 0.0          # semitonos que se están corrigiendo ahora
+        self.detected = float("nan")
+        self.target = float("nan")
+
+    def process(self, x: np.ndarray, p: FxParams, song_key: int | None) -> np.ndarray:
+        from .pitch import hz_to_midi, yin
+
+        n = len(x)
+        if n >= self.frame:
+            self.hist = x[-self.frame:].copy()
+        else:
+            self.hist = np.concatenate([self.hist[n:], x])
+        want = 0.0
+        self.detected = self.target = float("nan")
+        if np.sqrt(np.mean(self.hist ** 2)) > 0.01:
+            f0, _ = yin(self.hist[None, :], self.sr, fmin=80.0, fmax=1000.0)
+            if f0[0] == f0[0]:
+                m = float(hz_to_midi(f0[0]))  # la nota que canta (antes de corregir)
+                tonic = p.tune_key if p.tune_key >= 0 else (song_key if song_key is not None else 0)
+                t = nearest_in_scale(m, tonic, p.tune_scale)
+                self.detected, self.target = m, t
+                want = (t - m) * max(0.0, min(1.0, p.tune_strength))
+        speed = max(1.0, p.tune_speed) / 1000.0
+        alpha = 1.0 - math.exp(-(n / self.sr) / speed)
+        self.shift += (want - self.shift) * alpha
+        self.shift = max(-3.0, min(3.0, self.shift))
+        if abs(self.shift) < 0.01:
+            # sin corrección: igualmente se pasa por el desplazador para no cambiar el retraso
+            return self.shifter.process(x, 1.0)
+        return self.shifter.process(x, 2.0 ** (self.shift / 12.0))
+
+
 class MicChain:
-    """Cadena completa: puerta → EQ → compresor → (seco + eco + reverb) → volumen. Sale en estéreo."""
+    """Cadena completa: puerta → auto-tune → EQ → compresor → (seco + eco + reverb) → volumen. Sale en estéreo."""
 
     def __init__(self, sr: int, params: FxParams | None = None):
         self.sr = int(sr)
@@ -243,6 +349,8 @@ class MicChain:
         self.comp_zi = None
         self.echo = Echo(self.sr)
         self.reverb = Reverb(self.sr)
+        self.autotune = AutoTune(self.sr)
+        self.song_key: int | None = None   # tónica detectada de la canción (para el auto-tune)
         self.level = 0.0         # pico de entrada del último bloque (para el medidor)
         self.gate_open = False
 
@@ -280,6 +388,9 @@ class MicChain:
             x = x * g
         else:
             self.gate_open = True
+
+        if p.tune_on:
+            x = self.autotune.process(x, p, self.song_key)
 
         if p.eq_on:
             self._update_eq()

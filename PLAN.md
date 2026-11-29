@@ -65,7 +65,8 @@ poder empaquetarlo. Los modelos se descargan desde la app la primera vez, con ba
 - Hecho: micrófono en tiempo real mezclado con la música (stream dúplex con ASIO; entrada aparte si no se puede).
 - Hecho: efectos (puerta de ruido, ecualizador de 3 bandas, compresor, eco, reverb) con presets de serie y propios.
 - Hecho: guía de tono en la pantalla de karaoke y puntuación por afinación con estrellas y récords.
-- Pendiente para una 0.8.x: dos salidas separadas (sala y cascos), varios micrófonos a la vez, prueba de latencia con pitido, auto-tune y detección de tonalidad.
+- Hecho (0.8.2): dos salidas separadas (sala y cascos) con ruta por pista, varios micrófonos a la vez (hasta 4, duelo con ganador), auto-tune con tonalidad y escala, y detección de tonalidad de la canción.
+- Pendiente: prueba de latencia con pitido.
 
 ### Fase 5 – Extras
 - Vídeo de fondo (carpeta de vídeos en bucle) o vídeo propio de la canción sincronizado.

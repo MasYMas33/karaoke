@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -23,9 +24,9 @@ from PySide6.QtWidgets import (
 )
 
 from .. import config
-from ..mic_fx import FX_PRESETS, FxParams, preset_params
-from ..pitch import note_name
-from ..player import MultitrackPlayer, input_devices
+from ..mic_fx import FX_PRESETS, SCALE_LABELS, FxParams, preset_params
+from ..pitch import NOTE_NAMES, note_name
+from ..player import MAX_MICS, ROUTE_LABELS, MultitrackPlayer, input_devices
 from ..scoring import DIFFICULTY_LABELS
 from .mixer import _level_to_meter
 
@@ -96,12 +97,75 @@ EFFECTS = [
         ("echo_feedback", "Repeticiones", 0, 0.85, 0.01, _pct, "Cuánto tardan en apagarse"),
         ("echo_mix", "Cantidad", 0, 0.6, 0.01, _pct, "Volumen del eco"),
     ]),
+    ("tune_on", "Auto-tune", "Lleva tu voz a la nota más cercana de la tonalidad", [
+        ("tune_strength", "Fuerza", 0, 1, 0.01, _pct, "Cuánto se corrige (100 %: siempre en la nota)"),
+        ("tune_speed", "Velocidad", 5, 200, 5, lambda v: f"{v:.0f} ms",
+         "Lo que tarda en llegar a la nota: poco tiempo da el efecto robótico"),
+    ]),
     ("reverb_on", "Reverb", "Sensación de sala", [
         ("reverb_size", "Tamaño", 0, 1, 0.01, _pct, "De habitación pequeña a catedral"),
         ("reverb_damp", "Apagado", 0, 1, 0.01, _pct, "Más alto, cola más oscura"),
         ("reverb_mix", "Cantidad", 0, 0.6, 0.01, _pct, "Volumen de la reverb"),
     ]),
 ]
+
+
+MIC_COLORS = ["#6eeb96", "#5ac8ff", "#ffaf50", "#c896ff"]  # los mismos que en la pantalla de karaoke
+
+
+class MicRow(QWidget):
+    """Un micro: canal de la entrada, nombre en pantalla, volumen, nivel y nota."""
+
+    changed = Signal()
+
+    def __init__(self, index: int, parent=None):
+        super().__init__(parent)
+        self.index = index
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
+        self.title = QLabel(f"● Micro {index + 1}")
+        self.title.setStyleSheet(f"color: {MIC_COLORS[index % len(MIC_COLORS)]}; font-weight: 600;")
+        self.title.setMinimumWidth(70)
+        self.channel = QComboBox()
+        self.channel.setToolTip("Canal de la entrada donde está enchufado este micro")
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Quien tenga el turno" if index == 0 else f"Micro {index + 1}")
+        self.name.setToolTip("Nombre que sale en la pantalla de karaoke y en las puntuaciones")
+        self.name.setMaximumWidth(170)
+        self.gain = QSlider(Qt.Horizontal)
+        self.gain.setRange(0, 150)
+        self.gain.setValue(100)
+        self.gain.setToolTip("Volumen de este micro")
+        self.gain.setMaximumWidth(140)
+        self.meter = QProgressBar()
+        self.meter.setObjectName("meter")
+        self.meter.setRange(0, 100)
+        self.meter.setTextVisible(False)
+        self.meter.setFixedHeight(8)
+        self.note = QLabel("—")
+        self.note.setObjectName("stemTitle")
+        self.note.setMinimumWidth(52)
+        self.note.setToolTip("La nota que se está cantando")
+        h.addWidget(self.title)
+        h.addWidget(QLabel("Canal"))
+        h.addWidget(self.channel)
+        h.addWidget(self.name)
+        h.addWidget(self.gain)
+        h.addWidget(self.meter, 1)
+        h.addWidget(self.note)
+        for sig in (self.channel.currentIndexChanged, self.gain.valueChanged, self.name.editingFinished):
+            sig.connect(lambda *_: self.changed.emit())
+
+    def fill_channels(self, n: int, current: int) -> None:
+        self.channel.blockSignals(True)
+        self.channel.clear()
+        for i in range(max(1, min(n, 32))):
+            self.channel.addItem(str(i + 1), i)
+        if current >= self.channel.count():  # la entrada tiene menos canales: se deja visible
+            self.channel.addItem(f"{current + 1} (no está)", current)
+        self.channel.setCurrentIndex(max(0, self.channel.findData(current)))
+        self.channel.blockSignals(False)
 
 
 class MicPanel(QWidget):
@@ -149,23 +213,30 @@ class MicPanel(QWidget):
         self.monitor.setChecked(settings.mic_monitor)
         self.monitor.toggled.connect(self._monitor_changed)
         self.input = QComboBox()
-        self.input.setMinimumWidth(260)
+        self.input.setMinimumWidth(180)
         self.input.currentIndexChanged.connect(self._input_changed)
-        self.channel = QComboBox()
-        self.channel.currentIndexChanged.connect(self._channel_changed)
+        self.count = QComboBox()
+        for i in range(1, MAX_MICS + 1):
+            self.count.addItem("1 micro" if i == 1 else f"{i} micros", i)
+        self.count.setToolTip("Varios micros a la vez: cada uno en un canal de la misma entrada (tarjeta con\n"
+                              "varias entradas). Cada uno tiene su volumen, su rastro y su puntuación.")
+        self.count.setCurrentIndex(max(0, min(MAX_MICS, settings.mic_count) - 1))
+        self.count.currentIndexChanged.connect(self._mics_changed)
+        self.rows = [MicRow(i) for i in range(MAX_MICS)]
+        for r in self.rows:
+            r.changed.connect(self._mics_changed)
+        self.mic_route = QComboBox()
+        for key, label in ROUTE_LABELS.items():
+            self.mic_route.addItem(label, key)
+        self.mic_route.setToolTip("Por dónde se oyen los micros cuando hay cascos (Ajustes > Audio)")
+        self.mic_route.setCurrentIndex(max(0, self.mic_route.findData(settings.routes.get("mic", "both"))))
+        self.mic_route.currentIndexChanged.connect(self._route_changed)
         self.btn_audio = QPushButton("Ajustes de audio…")
         self.btn_audio.setToolTip("API (ASIO, WASAPI…), salida, tamaño de búfer y frecuencia")
         self.btn_audio.clicked.connect(self.settings_requested)
-        self.meter = QProgressBar()
-        self.meter.setObjectName("meter")
-        self.meter.setRange(0, 100)
-        self.meter.setTextVisible(False)
-        self.meter.setFixedHeight(8)
-        self.note = QLabel("—")
-        self.note.setObjectName("stemTitle")
-        self.note.setMinimumWidth(70)
-        self.note.setToolTip("La nota que estás cantando")
-        self.volume = ParamSlider("Volumen", 0, 2, 0.01, _pct, "Volumen del micro en la mezcla")
+        self.meter = self.rows[0].meter   # compatibilidad: el primer micro
+        self.note = self.rows[0].note
+        self.volume = ParamSlider("Volumen", 0, 2, 0.01, _pct, "Volumen de todos los micros en la mezcla")
         self.volume.changed.connect(self._params_changed)
 
         grid.addWidget(self.btn_on, 0, 0)
@@ -174,17 +245,19 @@ class MicPanel(QWidget):
         grid.addWidget(QLabel("Entrada"), 1, 0)
         row = QHBoxLayout()
         row.addWidget(self.input, 1)
-        row.addWidget(QLabel("Canal"))
-        row.addWidget(self.channel)
+        row.addWidget(self.count)
         grid.addLayout(row, 1, 1, 1, 3)
-        grid.addWidget(QLabel("Nivel"), 2, 0)
-        lv = QHBoxLayout()
-        lv.addWidget(self.meter, 1)
-        lv.addWidget(self.note)
-        grid.addLayout(lv, 2, 1, 1, 3)
-        grid.addWidget(self.volume, 3, 0, 1, 4)
+        rows_box = QVBoxLayout()
+        rows_box.setSpacing(4)
+        for r in self.rows:
+            rows_box.addWidget(r)
+        grid.addLayout(rows_box, 2, 0, 1, 4)
+        grid.addWidget(self.volume, 3, 0, 1, 2)
+        route_row = QHBoxLayout()
+        route_row.addWidget(QLabel("Se oyen en"))
+        route_row.addWidget(self.mic_route, 1)
+        grid.addLayout(route_row, 3, 2, 1, 2)
         grid.setColumnStretch(2, 1)
-        outer.addWidget(top)
 
         # ---- presets ---------------------------------------------------------
         prow = QHBoxLayout()
@@ -202,13 +275,21 @@ class MicPanel(QWidget):
         prow.addWidget(self.btn_save)
         prow.addWidget(self.btn_delete)
         prow.addStretch(1)
-        outer.addLayout(prow)
 
         # ---- efectos -----------------------------------------------------------
+        content = QWidget()
+        cv = QVBoxLayout(content)
+        cv.setContentsMargins(0, 0, 8, 0)
+        cv.setSpacing(10)
+        cv.addWidget(top)
+        cv.addLayout(prow)
         fx_box = QWidget()
+        cv.addWidget(fx_box)
+        cv.addStretch(1)
         fx_grid = QGridLayout(fx_box)
         fx_grid.setContentsMargins(0, 0, 0, 0)
         fx_grid.setSpacing(10)
+        self.boxes: dict[str, QGroupBox] = {}
         self.toggles: dict[str, QCheckBox] = {}
         self.sliders: dict[str, ParamSlider] = {}
         for i, (flag, name, tip, params) in enumerate(EFFECTS):
@@ -226,7 +307,32 @@ class MicPanel(QWidget):
                 v.addWidget(s)
                 self.sliders[field_] = s
             v.addStretch(1)
+            self.boxes[flag] = box
             fx_grid.addWidget(box, i // 2, i % 2)
+        # Auto-tune: tonalidad y escala
+        tv = self.boxes["tune_on"].layout()
+        self.tune_key = QComboBox()
+        self.tune_key.addItem("La de la canción", -1)
+        for i, n in enumerate(NOTE_NAMES):
+            self.tune_key.addItem(n, i)
+        self.tune_key.setToolTip("Tónica de la escala. «La de la canción» usa la tonalidad que la app detecta\n"
+                                 "en la voz original")
+        self.tune_scale = QComboBox()
+        for key, label in SCALE_LABELS.items():
+            self.tune_scale.addItem(label, key)
+        self.tune_key.currentIndexChanged.connect(self._params_changed)
+        self.tune_scale.currentIndexChanged.connect(self._params_changed)
+        krow = QGridLayout()
+        krow.addWidget(QLabel("Tonalidad"), 0, 0)
+        krow.addWidget(self.tune_key, 0, 1)
+        krow.addWidget(QLabel("Escala"), 1, 0)
+        krow.addWidget(self.tune_scale, 1, 1)
+        krow.setColumnStretch(1, 1)
+        tv.insertLayout(tv.count() - 1, krow)
+        self.key_label = QLabel("")
+        self.key_label.setObjectName("muted")
+        self.key_label.setWordWrap(True)
+        tv.insertWidget(tv.count() - 1, self.key_label)
 
         # ---- puntuación --------------------------------------------------------
         sc = QGroupBox()
@@ -259,12 +365,12 @@ class MicPanel(QWidget):
         v.addLayout(d)
         v.addWidget(self.offset)
         v.addStretch(1)
-        fx_grid.addWidget(sc, 2, 1)
+        fx_grid.addWidget(sc, 3, 1)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setWidget(fx_box)
+        scroll.setWidget(content)
         outer.addWidget(scroll, 1)
 
         self.refresh_devices()
@@ -292,27 +398,49 @@ class MicPanel(QWidget):
 
         info = device_info(self.input.currentData() or "")
         n = max(1, info.max_input if info else 1)
-        self.channel.blockSignals(True)
-        self.channel.clear()
-        for i in range(min(n, 32)):
-            self.channel.addItem(str(i + 1), i)
-        self.channel.setCurrentIndex(max(0, min(self.settings.input_channel, self.channel.count() - 1)))
-        self.channel.setEnabled(n > 1)
-        self.channel.blockSignals(False)
+        st = self.settings
+        count = int(self.count.currentData() or 1)
+        chans = list(st.mic_channels or [0, 1, 2, 3])
+        chans[0] = st.input_channel
+        names = list(st.mic_names or [])
+        gains = list(st.mic_gains or [])
+        for i, r in enumerate(self.rows):
+            r.blockSignals(True)
+            r.fill_channels(n, chans[i] if i < len(chans) else i)
+            r.name.setText(names[i] if i < len(names) else "")
+            r.gain.setValue(int(round((gains[i] if i < len(gains) else 1.0) * 100)))
+            r.setVisible(i < count)
+            r.blockSignals(False)
 
     def _input_changed(self) -> None:
         self.settings.input_device = self.input.currentData() or ""
-        self.settings.input_channel = 0
         self._fill_channels()
         self.settings.save()
-        self.player.configure(input_label=self.settings.input_device, input_channel=0)
+        self.player.configure(input_label=self.settings.input_device)
         self.sync_state()
 
-    def _channel_changed(self) -> None:
-        ch = int(self.channel.currentData() or 0)
-        self.settings.input_channel = ch
-        self.settings.save()
-        self.player.configure(input_channel=ch)
+    def _mics_changed(self) -> None:
+        """Cambió el número de micros, un canal, un nombre o un volumen."""
+        st = self.settings
+        count = int(self.count.currentData() or 1)
+        st.mic_count = count
+        chans, gains, names = [], [], []
+        for i, r in enumerate(self.rows):
+            r.setVisible(i < count)
+            chans.append(int(r.channel.currentData() if r.channel.currentData() is not None else i))
+            gains.append(round(r.gain.value() / 100.0, 2))
+            names.append(r.name.text().strip())
+        st.mic_channels, st.mic_gains, st.mic_names = chans, gains, names
+        st.input_channel = chans[0]
+        self.player.set_mics(chans[:count], gains[:count])
+        self._save_timer.start()
+        self.sync_state()
+
+    def _route_changed(self) -> None:
+        r = self.mic_route.currentData()
+        self.player.set_route("mic", r)
+        self.settings.routes = dict(self.settings.routes or {}, mic=r)
+        self._save_timer.start()
 
     def _toggle(self, on: bool) -> None:
         self.mic_toggled.emit(on)
@@ -333,6 +461,10 @@ class MicPanel(QWidget):
             s.set_value(float(getattr(p, field_)))
             s.setEnabled(True)
         self.volume.set_value(p.volume)
+        for combo, value in ((self.tune_key, p.tune_key), (self.tune_scale, p.tune_scale)):
+            combo.blockSignals(True)
+            combo.setCurrentIndex(max(0, combo.findData(value)))
+            combo.blockSignals(False)
         self._enable_groups()
 
     def _enable_groups(self) -> None:
@@ -340,6 +472,9 @@ class MicPanel(QWidget):
             on = self.toggles[flag].isChecked()
             for field_, *_ in params:
                 self.sliders[field_].setEnabled(on)
+        tune = self.toggles["tune_on"].isChecked()
+        self.tune_key.setEnabled(tune)
+        self.tune_scale.setEnabled(tune)
 
     def _params_changed(self) -> None:
         p = self.params
@@ -348,6 +483,8 @@ class MicPanel(QWidget):
         for field_, s in self.sliders.items():
             setattr(p, field_, float(s.value()))
         p.volume = float(self.volume.value())
+        p.tune_key = int(self.tune_key.currentData())
+        p.tune_scale = str(self.tune_scale.currentData())
         self._enable_groups()
         self._apply(custom=True)
 
@@ -446,9 +583,19 @@ class MicPanel(QWidget):
             self.status.setText(f"Micrófono activo · {out} · {how} · {p.stream_rate} Hz"
                                 + (f" · latencia ≈ {lat:.0f} ms" if lat > 0 else ""))
 
+    def set_song_key(self, key) -> None:
+        """Tonalidad detectada de la canción cargada (para el auto-tune)."""
+        self.key_label.setText(f"Tonalidad de la canción: {key.label}" if key is not None else
+                               "Tonalidad de la canción: aún sin detectar (carga una canción separada)")
+
     def tick(self) -> None:
         p = self.player
-        self.meter.setValue(_level_to_meter(p.mic_level) if p.mic_enabled else 0)
-        an = p.mic_analyzer
-        m = an.last_midi if (an is not None and p.mic_enabled) else math.nan
-        self.note.setText(note_name(m) if m == m else "—")
+        for i, r in enumerate(self.rows):
+            if not r.isVisible() and i > 0:
+                continue
+            slot = p.mics[i] if i < len(p.mics) else None
+            on = p.mic_enabled and slot is not None
+            r.meter.setValue(_level_to_meter(slot.level) if on else 0)
+            an = slot.analyzer if on else None
+            m = an.last_midi if an is not None else math.nan
+            r.note.setText(note_name(m) if m == m else "—")

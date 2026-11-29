@@ -25,7 +25,13 @@ class Result:
     new_record: bool
 
 
+def _trail() -> collections.deque:
+    return collections.deque(maxlen=int(TRAIL_SECONDS / 0.01) + 50)
+
+
 class SingSession:
+    """Una puntuación y un rastro por cada micrófono."""
+
     def __init__(self, player, settings: config.Settings, scores_path=None):
         self.player = player
         self.settings = settings
@@ -33,11 +39,34 @@ class SingSession:
         self.book = ScoreBook(scores_path or (config.LIBRARY_DIR / "puntuaciones.json"))
         self.song_id: int | None = None
         self.singer = ""
-        self.scorer: Scorer | None = None
-        self.trail: collections.deque = collections.deque(maxlen=int(TRAIL_SECONDS / 0.01) + 50)
-        self.result: Result | None = None
+        self.scorers: list[Scorer | None] = []
+        self.trails: list[collections.deque] = [_trail()]
+        self.results: list[Result] = []
         self._last_t = 0.0
         self._saved = False
+        self._key_ref = None
+
+    # ---- compatibilidad: el primer micro ------------------------------------
+    @property
+    def scorer(self) -> Scorer | None:
+        return self.scorers[0] if self.scorers else None
+
+    @property
+    def trail(self) -> collections.deque:
+        return self.trails[0]
+
+    @property
+    def result(self) -> Result | None:
+        return self.results[0] if self.results else None
+
+    def mic_name(self, i: int) -> str:
+        names = list(self.settings.mic_names or [])
+        name = names[i].strip() if i < len(names) and names[i] else ""
+        if name:
+            return name
+        if i == 0:
+            return self.singer or ("Micro 1" if len(self.player.mics) > 1 else "")
+        return f"Micro {i + 1}"
 
     # ---- canción ----------------------------------------------------------
     def set_song(self, song, singer: str = "") -> None:
@@ -47,10 +76,11 @@ class SingSession:
         if sid == self.song_id:
             return
         self.song_id = sid
-        self.scorer = None
-        self.result = None
+        self.scorers = []
+        self.results = []
         self._saved = False
-        self.trail.clear()
+        for t in self.trails:
+            t.clear()
         vocals = None
         key = None
         if song is not None and "vocals" in song.available_stems():
@@ -70,35 +100,53 @@ class SingSession:
     def analyzing(self) -> bool:
         return self.loader.busy
 
+    @property
+    def song_key(self):
+        ref = self.reference
+        return ref.key if ref is not None else None
+
     def restart(self) -> None:
         """Volver a empezar la puntuación (la canción vuelve al principio)."""
-        if self.scorer is not None:
-            self.scorer.reset()
-        self.trail.clear()
-        self.result = None
+        for sc in self.scorers:
+            if sc is not None:
+                sc.reset()
+        for t in self.trails:
+            t.clear()
+        self.results = []
         self._saved = False
 
     # ---- cada fotograma ---------------------------------------------------
     def update(self) -> None:
         p = self.player
         ref = self.reference
-        if ref is not None and self.scorer is None:
-            self.scorer = Scorer(ref, self.settings.score_difficulty)
-        an = p.mic_analyzer if p.mic_enabled else None
-        items = an.process() if an is not None else []
+        n = len(p.mics)
+        while len(self.trails) < n:
+            self.trails.append(_trail())
+        if ref is not None:
+            while len(self.scorers) < n:
+                self.scorers.append(Scorer(ref, self.settings.score_difficulty))
+            if self._key_ref is not ref:  # tonalidad de la canción para el auto-tune
+                self._key_ref = ref
+                p.set_song_key(ref.key.tonic if ref.key else None)
         t_now = p.heard_time
         # La canción volvió al principio tras cantar un rato: puntuación nueva
         if p.playing and t_now < 1.0 and self._last_t > 5.0:
             self.restart()
-        if items:
-            if self.trail and items[0][0] < self.trail[-1][0] - 0.5:  # salto atrás
-                self.trail.clear()
+        for i, slot in enumerate(p.mics):
+            an = slot.analyzer if p.mic_enabled else None
+            items = an.process() if an is not None else []
+            if not items:
+                continue
+            trail = self.trails[i]
+            sc = self.scorers[i] if i < len(self.scorers) else None
+            if trail and items[0][0] < trail[-1][0] - 0.5:  # salto atrás
+                trail.clear()
             for t, midi in items:
                 hit = None
-                if self.scorer is not None and self.settings.scoring:
-                    self.scorer.add(t, midi)
-                    hit = self.scorer.last_hit
-                self.trail.append((t, midi, hit))
+                if sc is not None and self.settings.scoring:
+                    sc.add(t, midi)
+                    hit = sc.last_hit
+                trail.append((t, midi, hit))
         if p.playing:
             self._last_t = t_now
         self._check_finished()
@@ -106,28 +154,48 @@ class SingSession:
     def _check_finished(self) -> None:
         p = self.player
         finished = bool(p.length) and p.position >= p.length and not p.playing
-        if not finished or self._saved or self.scorer is None or not self.settings.scoring:
+        if not finished or self._saved or not self.scorers or not self.settings.scoring:
             return
-        if self.scorer.chances < 200:  # menos de 2 s cantados: no se apunta
+        results = []
+        for i, sc in enumerate(self.scorers[:len(p.mics)]):
+            if sc is None or sc.chances < 200:  # menos de 2 s cantados: no se apunta
+                continue
+            rating = sc.rating
+            name = self.mic_name(i)
+            best = self.book.best(self.song_id) if self.song_id is not None else None
+            results.append(Result(self.song_id, name, rating, best,
+                                  new_record=best is None or rating.score > best.get("score", 0)))
+        if not results:
             return
         self._saved = True
-        rating = self.scorer.rating
-        best = self.book.best(self.song_id) if self.song_id is not None else None
-        if self.song_id is not None:
-            self.book.add(self.song_id, self.singer, rating.score)
-        self.result = Result(self.song_id, self.singer, rating, best,
-                             new_record=best is None or rating.score > best.get("score", 0))
+        for r in results:
+            if self.song_id is not None:
+                self.book.add(self.song_id, r.singer, r.rating.score)
+        self.results = results
 
     # ---- lo que se pinta ---------------------------------------------------
     @property
-    def live_score(self) -> Rating | None:
-        if self.scorer is None or not self.settings.scoring or not self.player.mic_enabled:
-            return None
-        return rating_for(self.scorer.score)
+    def live_scores(self) -> list[tuple[int, str, Rating]]:
+        """(micro, nombre, nota) de cada micro que ya puntúa."""
+        if not self.settings.scoring or not self.player.mic_enabled:
+            return []
+        out = []
+        for i, sc in enumerate(self.scorers[:len(self.player.mics)]):
+            if sc is not None and (i == 0 or sc.chances > 0):
+                out.append((i, self.mic_name(i), rating_for(sc.score)))
+        return out
 
-    def current_pitch(self) -> float:
-        an = self.player.mic_analyzer
+    @property
+    def live_score(self) -> Rating | None:
+        scores = self.live_scores
+        return scores[0][2] if scores else None
+
+    def current_pitch(self, i: int = 0) -> float:
+        mics = self.player.mics
+        an = mics[i].analyzer if i < len(mics) else None
         return an.last_midi if an is not None and self.player.mic_enabled else math.nan
 
-    def trail_since(self, t0: float) -> list[tuple[float, float, bool | None]]:
-        return [x for x in self.trail if x[0] >= t0]
+    def trail_since(self, t0: float, i: int = 0) -> list[tuple[float, float, bool | None]]:
+        if i >= len(self.trails):
+            return []
+        return [x for x in self.trails[i] if x[0] >= t0]

@@ -83,6 +83,17 @@ class Settings:
     pitch_guide: bool = True     # guía de tono en la pantalla de karaoke
     scoring: bool = True         # puntuación al cantar
     score_difficulty: str = "normal"
+    # Varios micrófonos: canales de la misma entrada (hasta 4)
+    mic_count: int = 1
+    mic_channels: list = field(default_factory=lambda: [0, 1, 2, 3])
+    mic_gains: list = field(default_factory=lambda: [1.0, 1.0, 1.0, 1.0])
+    mic_names: list = field(default_factory=lambda: ["", "", "", ""])  # vacío = quien tenga el turno / "Micro N"
+    # Dos salidas: sala (PA) y cascos (IEM)
+    pa_channel: int = 0          # primer canal de la sala (0 = 1-2)
+    iem_device: str = ""         # "" sin cascos; "__misma__" otros canales de la misma salida; o otra salida
+    iem_channel: int = 2         # primer canal de los cascos en la misma salida (2 = 3-4)
+    iem_volume: float = 1.0
+    routes: dict = field(default_factory=dict)  # pista o "mic" -> both | pa | iem
     stem_volumes: dict = field(default_factory=lambda: {"vocals": 0.15})
     master_volume: float = 1.0
     mix_presets: dict = field(default_factory=dict)  # mezclas propias: nombre -> {pista: volumen}

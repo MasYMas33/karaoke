@@ -44,7 +44,7 @@ from ..jobs import SEPARATE, JobQueue
 from ..updater import UpdateChecker, UpdateDialog
 from .. import __version__
 from ..mic_fx import FxParams
-from ..player import MultitrackPlayer, host_apis, input_devices, output_devices
+from ..player import SAME_DEVICE, MultitrackPlayer, host_apis, input_devices, output_devices
 from ..singing import SingSession
 from ..separation import device_description
 from ..turns import TurnQueue
@@ -139,7 +139,29 @@ class SettingsDialog(QDialog):
         self.api.currentIndexChanged.connect(self._fill_devices)
         audio.addRow("Sistema de audio", self.api)
         self.output = QComboBox()
-        audio.addRow("Salida (altavoces)", self.output)
+        self.pa_pair = QComboBox()
+        self.pa_pair.setToolTip("Canales de la tarjeta donde están los altavoces de la sala")
+        out_row = QHBoxLayout()
+        out_row.addWidget(self.output, 1)
+        out_row.addWidget(QLabel("Canales"))
+        out_row.addWidget(self.pa_pair)
+        audio.addRow("Sala (altavoces)", out_row)
+        self.iem = QComboBox()
+        self.iem.setToolTip("Una segunda mezcla para los cascos o el monitor de quien canta.\n"
+                            "En el mezclador eliges qué pistas van a la sala, a los cascos o a las dos\n"
+                            "(por ejemplo, la voz guía solo en los cascos).")
+        self.iem_pair = QComboBox()
+        self.iem_pair.setToolTip("Canales de la misma tarjeta donde van los cascos")
+        iem_row = QHBoxLayout()
+        iem_row.addWidget(self.iem, 1)
+        iem_row.addWidget(QLabel("Canales"))
+        iem_row.addWidget(self.iem_pair)
+        audio.addRow("Cascos (IEM)", iem_row)
+        for combo, value in ((self.pa_pair, settings.pa_channel), (self.iem_pair, settings.iem_channel)):
+            for c in range(0, 16, 2):
+                combo.addItem(f"{c + 1}-{c + 2}", c)
+            combo.setCurrentIndex(max(0, combo.findData(value)))
+        self.iem.currentIndexChanged.connect(self._iem_changed)
         self.input = QComboBox()
         audio.addRow("Entrada (micrófono)", self.input)
         self.blocksize = QComboBox()
@@ -217,8 +239,25 @@ class SettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def _iem_changed(self) -> None:
+        self.iem_pair.setEnabled(self.iem.currentData() == SAME_DEVICE)
+
     def _fill_devices(self) -> None:
         api = self.api.currentData() or ""
+        keep = self.iem.currentData() if self.iem.count() else self.settings.iem_device
+        self.iem.blockSignals(True)
+        self.iem.clear()
+        self.iem.addItem("Sin cascos", "")
+        self.iem.addItem("La misma tarjeta que la sala, otros canales", SAME_DEVICE)
+        for dev in output_devices(api):
+            self.iem.addItem(dev.label, dev.label)
+        idx = self.iem.findData(keep)
+        if idx < 0 and keep:
+            self.iem.addItem(keep, keep)
+            idx = self.iem.count() - 1
+        self.iem.setCurrentIndex(max(0, idx))
+        self.iem.blockSignals(False)
+        self._iem_changed()
         for combo, devices, current in ((self.output, output_devices(api), self.settings.output_device),
                                         (self.input, input_devices(api), self.settings.input_device)):
             keep = combo.currentData() if combo.count() else current
@@ -236,6 +275,9 @@ class SettingsDialog(QDialog):
         self.settings.input_device = self.input.currentData()
         self.settings.audio_blocksize = int(self.blocksize.currentData() or 0)
         self.settings.audio_samplerate = int(self.rate.currentData() or 0)
+        self.settings.pa_channel = int(self.pa_pair.currentData() or 0)
+        self.settings.iem_device = self.iem.currentData() or ""
+        self.settings.iem_channel = int(self.iem_pair.currentData() or 0)
         self.settings.separation_mode = self.mode.currentData()
         self.settings.demucs_model = self.model.currentData()
         self.settings.device = self.device.currentData()
@@ -266,6 +308,15 @@ class MainWindow(QMainWindow):
         p.mic_monitor = settings.mic_monitor
         p.mic_offset = settings.mic_offset_ms / 1000.0
         p.set_mic_params(FxParams.from_dict(settings.mic_fx))
+        count = max(1, min(4, int(settings.mic_count or 1)))
+        chans = list(settings.mic_channels or [0, 1, 2, 3])
+        chans[0] = settings.input_channel
+        p.set_mics(chans[:count], list(settings.mic_gains or [])[:count])
+        p.pa_channel = settings.pa_channel
+        p.iem_label = settings.iem_device
+        p.iem_channel = settings.iem_channel
+        p.iem_volume = settings.iem_volume
+        p.routes = dict(settings.routes or {})
         self.singing = SingSession(self.player, settings)
         self.current_song: lib.Song | None = None  # la elegida en la biblioteca
         self.loaded_id: int | None = None          # la que está cargada en el reproductor
@@ -1137,11 +1188,15 @@ class MainWindow(QMainWindow):
             self.offer_engine_install()
         elif result:
             s = self.settings
-            old = (s.output_device, s.input_device, s.audio_blocksize, s.audio_samplerate)
+            def audio_key():
+                return (s.output_device, s.input_device, s.audio_blocksize, s.audio_samplerate,
+                        s.pa_channel, s.iem_device, s.iem_channel)
+            old = audio_key()
             dlg.apply()
             self._update_engine_status()
-            if (s.output_device, s.input_device, s.audio_blocksize, s.audio_samplerate) != old:
+            if audio_key() != old:
                 self._device_changed()
+            self.mixer_box.sync_routes()
             self.mic_panel.refresh_devices()
 
     # ---- actualizaciones --------------------------------------------------
@@ -1336,6 +1391,8 @@ class MainWindow(QMainWindow):
     def _device_changed(self) -> None:
         s = self.settings
         rate_changed = s.audio_samplerate != self.player.forced_rate
+        p = self.player
+        p.pa_channel, p.iem_label, p.iem_channel = s.pa_channel, s.iem_device, s.iem_channel
         try:
             self.player.configure(output=s.output_device, input_label=s.input_device,
                                   input_channel=s.input_channel, blocksize=s.audio_blocksize,
@@ -1378,6 +1435,7 @@ class MainWindow(QMainWindow):
         self.singing.set_song(self.loaded_song(), self.now_singer)
         self.singing.update()
         if self.pages.currentWidget() is self.mic_panel:
+            self.mic_panel.set_song_key(self.singing.song_key)
             self.mic_panel.tick()
         if self.player.length:
             if not self.pos_slider.isSliderDown():
