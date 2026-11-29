@@ -42,6 +42,7 @@ SOURCE_LABELS = {
     "LRCLIB": "LRCLIB",
     "lyrics.ovh": "lyrics.ovh",
     "lrc": "archivo LRC",
+    "etiquetas": "del propio archivo de audio",
     "transcripcion": "transcrita de la voz con Whisper (revísala)",
 }
 
@@ -705,10 +706,19 @@ class LyricsPanel(QWidget):
         if self.lyrics.is_synced():
             low = sum(1 for w in self.lyrics.words if w.score is not None and w.score < 0.25)
             extra = f" {low} palabra(s) con poca confianza." if low else ""
-            return f"Letra {src}, {n} palabras sincronizadas.{extra}"
+            return f"Letra {src}, {n} palabras sincronizadas.{extra}{self._match_text()}"
         if not stems:
             return f"Letra {src} ({n} palabras). Se sincroniza cuando estén separadas las pistas."
-        return f"Letra {src} ({n} palabras), sin sincronizar."
+        return f"Letra {src} ({n} palabras), sin sincronizar.{self._match_text()}"
+
+    def _match_text(self) -> str:
+        m = getattr(self.lyrics, "match", None)
+        if m is None:
+            return ""
+        if m < 0.5:
+            return (f" Solo coincide un {m:.0%} con lo que se canta: puede ser de otra versión."
+                    " Prueba «Buscar en internet» o pégala a mano.")
+        return f" Coincide un {m:.0%} con lo que se canta."
 
     def update_time(self, t: float) -> None:
         self.preview.update_time(t)

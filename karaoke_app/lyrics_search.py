@@ -186,3 +186,18 @@ def best_match(title: str, artist: str = "", album: str = "", duration: float = 
             return r
         break
     return None
+
+
+def candidates(title: str, artist: str = "", album: str = "", duration: float = 0,
+               limit: int = 5, min_score: float = 3, opener=None) -> list[LyricsResult]:
+    """Varias letras posibles (para comprobarlas luego contra lo que se canta)."""
+    ref = clean_title(title)
+    out = []
+    for r in search_all(title, artist, album, duration, opener=opener):
+        if r.instrumental or not (r.plain or r.synced):
+            continue
+        if score(r, ref, artist, duration) >= min_score:
+            out.append(r)
+        if len(out) >= limit:
+            break
+    return out

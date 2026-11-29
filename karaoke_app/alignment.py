@@ -56,11 +56,15 @@ ALIGN_MODELS = {
 }
 # Si un idioma no tiene modelo propio, probamos con uno de un idioma cercano
 ALIGN_FALLBACK = {"gl": "pt", "eu": "es", "ca": "es"}
-WHISPER_MODEL = "openai/whisper-large-v3-turbo"
-
-MODEL_LABELS = {
-    WHISPER_MODEL: "Whisper (transcripción, unos 1,6 GB)",
+WHISPER_MODELS = {
+    "turbo": "openai/whisper-large-v3-turbo",  # 1,6 GB, rápido
+    "large-v3": "openai/whisper-large-v3",     # 3,1 GB, algo más preciso con voz cantada
 }
+WHISPER_LABELS = {
+    "turbo": "Rápido (Whisper large-v3-turbo, 1,6 GB)",
+    "large-v3": "Máxima precisión (Whisper large-v3, 3,1 GB, unas 3 veces más lento)",
+}
+WHISPER_MODEL = WHISPER_MODELS["turbo"]
 
 
 class Cancelled(Exception):
@@ -362,9 +366,30 @@ class WhisperTranscriber:
         return segs
 
 
-def get_transcriber(device: str, progress=None, cancel_event=None) -> WhisperTranscriber:
-    folder = model_store.download(WHISPER_MODEL, "Whisper (transcripción)", progress, cancel_event)
-    return _get_cached(f"whisper:{device}", lambda: WhisperTranscriber(folder, device))
+def get_transcriber(device: str, progress=None, cancel_event=None, model: str = "turbo") -> WhisperTranscriber:
+    repo = WHISPER_MODELS.get(model, WHISPER_MODEL)
+    folder = model_store.download(repo, "Whisper (transcripción)", progress, cancel_event)
+    return _get_cached(f"whisper:{repo}:{device}", lambda: WhisperTranscriber(folder, device))
+
+
+def transcribe_vocals(vocals_path: Path, language: str = "", device_pref: str = "auto", model: str = "turbo",
+                      progress: ProgressFn | None = None, cancel_event: threading.Event | None = None,
+                      _transcriber=None) -> Lyrics:
+    """Lo que se oye en la pista de voz, con tiempos por frase (para comprobar y guiar la letra)."""
+    def report(frac: float, msg: str):
+        if progress:
+            progress(round(max(0.0, min(1.0, frac)), 4), msg)
+
+    device = pick_device(device_pref)
+    report(0.0, "Leyendo la pista de voz…")
+    audio = load_vocals_16k(vocals_path)
+    tr = _transcriber or get_transcriber(device, lambda f, m: report(0.05 + 0.4 * f, m), cancel_event, model)
+    if cancel_event is not None and cancel_event.is_set():
+        raise Cancelled()
+    report(0.5, "Escuchando la voz con Whisper para comprobar la letra…")
+    out = transcribe(audio, tr, language)
+    report(1.0, "Voz transcrita")
+    return out
 
 
 def free_memory() -> None:
@@ -487,6 +512,7 @@ def synchronize(
     cancel_event: threading.Event | None = None,
     _emitter=None,
     _transcriber=None,
+    whisper_model: str = "turbo",
 ) -> Lyrics:
     """Proceso completo: (transcribir si no hay letra) + alinear palabra a palabra."""
 
@@ -510,7 +536,7 @@ def synchronize(
 
     base = 0.02
     if lyrics is None or not lyrics.words:
-        tr = _transcriber or get_transcriber(device, sub(0.02, 0.2), cancel_event)
+        tr = _transcriber or get_transcriber(device, sub(0.02, 0.2), cancel_event, whisper_model)
         check_cancel()
         report(0.2, "Transcribiendo la voz con Whisper (puede tardar un minuto)…")
         lyrics = transcribe(audio, tr, language)
