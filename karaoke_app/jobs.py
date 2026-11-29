@@ -4,12 +4,13 @@ Un único hilo de trabajo, porque todos los trabajos usan la misma GPU.
 """
 from __future__ import annotations
 
-import queue
+import json
 import threading
 import traceback
 
 from PySide6.QtCore import QObject, Signal
 
+from . import config
 from . import library as lib
 from .config import Settings
 from .separation import Cancelled, separate
@@ -24,6 +25,7 @@ ENGINE_MISSING = "Falta el motor de IA. Descárgalo en Ajustes > Descargar motor
 class JobQueue(QObject):
     progress = Signal(int, str, float, str)  # song_id, tipo, 0..1, mensaje
     finished = Signal(int, str)
+    queue_changed = Signal()
     failed = Signal(int, str, str)  # song_id, tipo, mensaje
     status_changed = Signal(int)
 
@@ -33,9 +35,13 @@ class JobQueue(QObject):
         super().__init__()
         self.library = library
         self.settings = settings
-        self._queue: "queue.Queue[tuple[str, int] | None]" = queue.Queue()
+        # Cola ordenada: el usuario puede reordenarla. El hilo siempre coge el primero.
+        self._order: list[tuple[str, int]] = []
         self._pending: set[tuple[str, int]] = set()
+        self._cond = threading.Condition()
+        self._stopping = False
         self._current: tuple[str, int] | None = None
+        self._lyrics_after: set[int] = set()  # "Analizar": letra al terminar de separar aunque no sea automática
         self._cancel = threading.Event()
         self._thread = threading.Thread(target=self._run, name="karaoke-jobs", daemon=True)
         self._thread.start()
@@ -52,34 +58,116 @@ class JobQueue(QObject):
         jobs = set(self._pending) | ({self._current} if self._current else set())
         return any(sid == song_id and (kind is None or k == kind) for k, sid in jobs)
 
-    def _enqueue(self, kind: str, song_id: int) -> bool:
+    def _enqueue(self, kind: str, song_id: int, front: bool = False) -> bool:
         job = (kind, song_id)
-        if job in self._pending or job == self._current:
-            return False
-        self._pending.add(job)
-        self._queue.put(job)
+        with self._cond:
+            if job in self._pending or job == self._current:
+                return False
+            self._pending.add(job)
+            if front:
+                self._order.insert(0, job)
+            else:
+                self._order.append(job)
+            self._cond.notify()
+        self._changed()
         return True
 
-    def enqueue_separation(self, song_id: int) -> None:
-        if self._enqueue(SEPARATE, song_id):
+    def enqueue_separation(self, song_id: int, front: bool = False) -> None:
+        if self._enqueue(SEPARATE, song_id, front):
             self.library.set_status(song_id, lib.QUEUED)
             self.status_changed.emit(song_id)
 
-    def enqueue_lyrics(self, song_id: int, transcribe: bool = False) -> None:
+    def enqueue_lyrics(self, song_id: int, transcribe: bool = False, front: bool = False) -> None:
         kind = TRANSCRIBE if transcribe else LYRICS
         if self.is_busy(song_id, LYRICS) or self.is_busy(song_id, TRANSCRIBE):
             return
-        if self._enqueue(kind, song_id):
+        if self._enqueue(kind, song_id, front):
             self.library.set_lyrics_status(song_id, lib.LYR_QUEUED)
             self.status_changed.emit(song_id)
+
+    def enqueue_analysis(self, song_id: int) -> bool:
+        """Analizar una canción entera: separar si hace falta y, justo después, la letra.
+
+        Devuelve True si quedó algo en cola (o ya lo estaba).
+        """
+        if self.is_busy(song_id):
+            return True
+        song = self.library.get(song_id)
+        if song is None:
+            return False
+        if not song.has_stems() or song.status == lib.ERROR:
+            self._lyrics_after.add(song_id)
+            self.enqueue_separation(song_id)
+            return True
+        if song.lyrics_status in (lib.LYR_NONE, lib.LYR_TEXT, lib.LYR_ERROR, lib.LYR_MISSING):
+            self.enqueue_lyrics(song_id)
+            return True
+        return False
+
+    def lyrics_follows(self, song_id: int) -> bool:
+        """True si al terminar de separar esta canción se hará también la letra."""
+        return self.settings.auto_lyrics or song_id in self._lyrics_after
+
+    # ---- orden de la cola ------------------------------------------------
+    def pending_jobs(self) -> list[tuple[str, int]]:
+        with self._cond:
+            return list(self._order)
+
+    def pending_songs(self) -> list[int]:
+        """Canciones en cola, en orden y sin repetir."""
+        seen: list[int] = []
+        for _kind, sid in self.pending_jobs():
+            if sid not in seen:
+                seen.append(sid)
+        return seen
+
+    def move_song(self, song_id: int, new_index: int) -> None:
+        """Mueve todos los trabajos de una canción a la posición `new_index` (en canciones)."""
+        with self._cond:
+            songs: list[int] = []
+            for _k, sid in self._order:
+                if sid not in songs:
+                    songs.append(sid)
+            if song_id not in songs:
+                return
+            songs.remove(song_id)
+            new_index = max(0, min(len(songs), new_index))
+            songs.insert(new_index, song_id)
+            rank = {sid: i for i, sid in enumerate(songs)}
+            self._order.sort(key=lambda job: rank[job[1]])  # estable: respeta separar → letra
+        self._changed()
+
+    def set_song_order(self, song_ids: list[int]) -> None:
+        """Reordena la cola según `song_ids` (las que no aparezcan quedan detrás, en su orden)."""
+        with self._cond:
+            rank = {sid: i for i, sid in enumerate(song_ids)}
+            self._order.sort(key=lambda job: rank.get(job[1], len(rank)))
+        self._changed()
+
+    def queue_position(self, song_id: int) -> int | None:
+        """Posición (1, 2, 3…) de la canción en la cola, o None si no está."""
+        songs = self.pending_songs()
+        return songs.index(song_id) + 1 if song_id in songs else None
+
+    def move_song_by(self, song_id: int, delta: int) -> None:
+        songs = self.pending_songs()
+        if song_id in songs:
+            self.move_song(song_id, songs.index(song_id) + delta)
 
     def cancel(self, song_id: int) -> None:
         if self._current and self._current[1] == song_id:
             self._cancel.set()
-        for job in [j for j in self._pending if j[1] == song_id]:
-            self._pending.discard(job)
+        with self._cond:
+            self._lyrics_after.discard(song_id)
+            removed = [j for j in self._order if j[1] == song_id]
+            for job in removed:
+                self._pending.discard(job)
+                self._order.remove(job)
+        for job in removed:
             self._restore(job)
             self.status_changed.emit(song_id)
+        if removed:
+            self._changed()
 
     def _restore(self, job: tuple[str, int]) -> None:
         kind, song_id = job
@@ -94,24 +182,76 @@ class JobQueue(QObject):
                       lib.LYR_TEXT if lyr and lyr.lines else lib.LYR_NONE)
             self.library.set_lyrics_status(song_id, status)
 
+    # ---- cola guardada en disco --------------------------------------------
+    @staticmethod
+    def queue_path():
+        return config.DB_PATH.with_name("cola.json")
+
+    def _changed(self) -> None:
+        self._save()
+        self.queue_changed.emit()
+
+    def _save(self) -> None:
+        """Guarda la cola (con el trabajo en curso delante) para retomarla al volver a abrir la app."""
+        with self._cond:
+            if self._stopping:
+                return  # al cerrar se conserva la cola tal cual estaba
+            jobs = ([self._current] if self._current else []) + list(self._order)
+            data = {"jobs": [[k, sid] for k, sid in jobs], "lyrics_after": sorted(self._lyrics_after)}
+        try:
+            path = self.queue_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            tmp.replace(path)
+        except OSError as exc:
+            print("No se pudo guardar la cola:", exc)
+
+    def restore(self) -> int:
+        """Vuelve a poner en cola lo que quedó pendiente al cerrar. Devuelve cuántas canciones."""
+        try:
+            data = json.loads(self.queue_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0
+        self._lyrics_after |= {int(s) for s in data.get("lyrics_after", [])}
+        songs = set()
+        for kind, sid in data.get("jobs", []):
+            song = self.library.get(int(sid))
+            if song is None:
+                continue
+            if kind == SEPARATE:
+                self.enqueue_separation(song.id)
+            elif kind in (LYRICS, TRANSCRIBE):
+                self.enqueue_lyrics(song.id, transcribe=(kind == TRANSCRIBE))
+            else:
+                continue
+            songs.add(song.id)
+        self._lyrics_after &= songs
+        return len(songs)
+
     def shutdown(self) -> None:
         self._cancel.set()
-        self._queue.put(None)
+        with self._cond:
+            self._stopping = True
+            self._cond.notify_all()
 
     # ---- hilo de trabajo --------------------------------------------------
     def _run(self) -> None:
         while True:
-            job = self._queue.get()
-            if job is None:
-                return
-            if job not in self._pending:
-                continue  # cancelado mientras esperaba
-            self._current = job  # antes de quitarlo de pendientes: nunca parece "libre" a medias
-            self._pending.discard(job)
+            with self._cond:
+                while not self._order and not self._stopping:
+                    self._cond.wait()
+                if self._stopping:
+                    return
+                job = self._order.pop(0)
+                self._current = job  # antes de quitarlo de pendientes: nunca parece "libre" a medias
+                self._pending.discard(job)
+            self._changed()
             kind, song_id = job
             song = self.library.get(song_id)
             if song is None:
                 self._current = None
+                self._save()
                 continue
             self._cancel.clear()
             try:
@@ -133,6 +273,7 @@ class JobQueue(QObject):
                     self.failed.emit(song_id, kind, msg)
             finally:
                 self._current = None
+                self._save()
                 self.status_changed.emit(song_id)
 
     @staticmethod
@@ -159,8 +300,12 @@ class JobQueue(QObject):
             cancel_event=self._cancel,
         )
         self.library.update(song_id, status=lib.SEPARATED, model=label, error="")
-        if self.settings.auto_lyrics and song.lyrics_status in (lib.LYR_NONE, lib.LYR_TEXT):
-            self.enqueue_lyrics(song_id)
+        wanted = song_id in self._lyrics_after
+        self._lyrics_after.discard(song_id)
+        redo = (lib.LYR_NONE, lib.LYR_TEXT) + ((lib.LYR_MISSING, lib.LYR_ERROR) if wanted else ())
+        if (self.settings.auto_lyrics or wanted) and song.lyrics_status in redo:
+            # Justo a continuación: cada canción queda lista (pistas + letra) antes de pasar a la siguiente
+            self.enqueue_lyrics(song_id, front=True)
 
     def _lyrics(self, song: lib.Song, force_transcribe: bool = False) -> None:
         """Conseguir la letra con los menos errores posibles y sincronizarla.

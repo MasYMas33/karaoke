@@ -85,6 +85,8 @@ def main() -> int:
     settings = config.Settings.load()
     library = Library()
     jobs = JobQueue(library, settings)
+    if engine_installed():
+        jobs.restore()  # retomar la cola que quedó pendiente al cerrar
     window = MainWindow(library, settings, jobs)
     window.show()
     if not engine_installed():

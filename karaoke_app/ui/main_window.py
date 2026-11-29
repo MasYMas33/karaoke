@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QMainWindow,
     QMessageBox,
     QProgressBar,
@@ -39,6 +40,7 @@ from ..updater import UpdateChecker, UpdateDialog
 from .. import __version__
 from ..player import MultitrackPlayer, output_devices
 from ..separation import device_description
+from .folders import FolderScanner, FoldersDialog, QueuePanel
 from .lyrics_ui import LyricsPanel
 
 
@@ -198,12 +200,19 @@ class MainWindow(QMainWindow):
         jobs.status_changed.connect(self._on_status_changed)
         jobs.failed.connect(self._on_failed)
 
+        jobs.queue_changed.connect(self._queue_changed)
+        self.scanner = FolderScanner(library)
+        self.scanner.progress.connect(self._scan_progress)
+        self.scanner.finished.connect(self._scan_finished)
+
         self.timer = QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self._tick)
         self.timer.start()
 
         self.refresh()
+        if self.settings.music_folders:
+            QTimer.singleShot(500, self.scan_music_folders)
 
     # ---- construcción ----------------------------------------------------
     def _build_toolbar(self) -> None:
@@ -216,15 +225,35 @@ class MainWindow(QMainWindow):
         self.act_import.triggered.connect(self.import_dialog)
         tb.addAction(self.act_import)
 
+        self.act_folders = QAction("Carpetas de música…", self)
+        self.act_folders.setToolTip("Elige carpetas para que sus canciones aparezcan en la biblioteca")
+        self.act_folders.triggered.connect(self.open_folders)
+        tb.addAction(self.act_folders)
+        tb.addSeparator()
+
+        self.act_analyze = QAction("Analizar", self)
+        self.act_analyze.setToolTip("Pone las canciones seleccionadas al final de la cola: "
+                                    "separa las pistas y sincroniza la letra")
+        self.act_analyze.setShortcut(QKeySequence("Ctrl+Return"))
+        self.act_analyze.triggered.connect(self.analyze_selected)
+        tb.addAction(self.act_analyze)
+
+        self.act_analyze_next = QAction("Analizar a continuación", self)
+        self.act_analyze_next.setToolTip("Pone las canciones seleccionadas las primeras de la cola")
+        self.act_analyze_next.triggered.connect(lambda: self.analyze_selected(first=True))
+
+        self.act_analyze_all = QAction("Analizar todo lo pendiente", self)
+        self.act_analyze_all.setToolTip("Pone en cola todas las canciones sin analizar, en el orden de la tabla")
+        self.act_analyze_all.triggered.connect(self.analyze_pending)
+        tb.addAction(self.act_analyze_all)
+
         self.act_separate = QAction("Separar pistas", self)
         self.act_separate.setToolTip("Separa voz, batería, bajo y otros con IA (Demucs)")
         self.act_separate.triggered.connect(self.separate_selected)
-        tb.addAction(self.act_separate)
 
         self.act_lyrics = QAction("Sincronizar letra", self)
         self.act_lyrics.setToolTip("Busca la letra si falta y la sincroniza palabra a palabra con la voz")
         self.act_lyrics.triggered.connect(self.lyrics_selected)
-        tb.addAction(self.act_lyrics)
 
         self.act_cancel = QAction("Cancelar", self)
         self.act_cancel.triggered.connect(self.cancel_selected)
@@ -253,6 +282,13 @@ class MainWindow(QMainWindow):
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(320)
         self.search.textChanged.connect(self.refresh)
+        self.status_filter = QComboBox()
+        for key, label in (("", "Todas"), ("pending", "Sin analizar"), ("queued", "En cola"),
+                           ("ready", "Listas para cantar"), ("error", "Con errores")):
+            self.status_filter.addItem(label, key)
+        self.status_filter.setToolTip("Mostrar solo algunas canciones")
+        self.status_filter.currentIndexChanged.connect(self.refresh)
+        tb.addWidget(self.status_filter)
         tb.addWidget(self.search)
 
     def _build_body(self) -> None:
@@ -263,7 +299,8 @@ class MainWindow(QMainWindow):
         lv = QVBoxLayout(left)
         lv.setContentsMargins(8, 8, 8, 8)
         self.empty_hint = QLabel(
-            "La biblioteca está vacía.\nArrastra aquí archivos MP3 o FLAC, o pulsa “Importar canciones…”."
+            "La biblioteca está vacía.\nPulsa “Carpetas de música…” para elegir dónde tienes tus canciones,\n"
+            "o arrastra aquí archivos MP3 o FLAC."
         )
         self.empty_hint.setAlignment(Qt.AlignCenter)
         self.empty_hint.setObjectName("hint")
@@ -281,8 +318,12 @@ class MainWindow(QMainWindow):
         hh.setSectionResizeMode(4, QHeaderView.ResizeToContents)
         self.table.itemSelectionChanged.connect(self._on_selection)
         self.table.doubleClicked.connect(lambda _i: self._play_selected())
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._table_menu)
         lv.addWidget(self.empty_hint)
-        lv.addWidget(self.table)
+        lv.addWidget(self.table, 1)
+        self.queue_panel = QueuePanel(self.library, self.jobs)
+        lv.addWidget(self.queue_panel)
         splitter.addWidget(left)
 
         # Detalle y reproductor
@@ -357,7 +398,7 @@ class MainWindow(QMainWindow):
     # ---- biblioteca ------------------------------------------------------
     def refresh(self) -> None:
         selected = self.selected_ids()
-        songs = self.library.all_songs(self.search.text().strip())
+        songs = [s for s in self.library.all_songs(self.search.text().strip()) if self._passes_filter(s)]
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(songs))
         for row, song in enumerate(songs):
@@ -374,7 +415,7 @@ class MainWindow(QMainWindow):
                     item.setToolTip(song.lyrics_error)
                 self.table.setItem(row, col, item)
         self.table.setSortingEnabled(True)
-        has_any = bool(songs) or bool(self.search.text())
+        has_any = bool(songs) or bool(self.search.text()) or bool(self.status_filter.currentData())
         self.empty_hint.setVisible(not has_any)
         self.table.setVisible(has_any)
         for row in range(self.table.rowCount()):
@@ -382,9 +423,28 @@ class MainWindow(QMainWindow):
                 self.table.selectRow(row)
         self._update_detail()
 
+    def _passes_filter(self, song: lib.Song) -> bool:
+        key = self.status_filter.currentData()
+        if not key:
+            return True
+        if key == "queued":
+            return self.jobs.is_busy(song.id)
+        if key == "ready":
+            return song.has_stems() and song.lyrics_status == lib.LYR_SYNCED
+        if key == "error":
+            return song.status == lib.ERROR or song.lyrics_status == lib.LYR_ERROR
+        return self._needs_analysis(song) and not self.jobs.is_busy(song.id)
+
+    @staticmethod
+    def _needs_analysis(song: lib.Song) -> bool:
+        return not song.has_stems() or song.lyrics_status in (lib.LYR_NONE, lib.LYR_TEXT)
+
     def _status_text(self, song: lib.Song) -> str:
         if song.status == lib.SEPARATING and song.id in self.progress_by_song:
             return f"Separando… {int(self.progress_by_song[song.id][0] * 100)} %"
+        if song.status == lib.QUEUED:
+            pos = self.jobs.queue_position(song.id)
+            return f"En cola ({pos}º)" if pos else lib.STATUS_LABELS[lib.QUEUED]
         return lib.STATUS_LABELS.get(song.status, song.status)
 
     def _lyrics_text(self, song: lib.Song) -> str:
@@ -395,6 +455,85 @@ class MainWindow(QMainWindow):
     def selected_ids(self) -> list[int]:
         rows = {i.row() for i in self.table.selectedItems()}
         return [self.table.item(r, 0).data(Qt.UserRole) for r in sorted(rows)]
+
+    def _table_menu(self, pos) -> None:
+        if not self.selected_ids():
+            return
+        menu = QMenu(self)
+        for act in (self.act_analyze, self.act_analyze_next, None, self.act_separate, self.act_lyrics,
+                    self.act_cancel, None, self.act_delete):
+            menu.addSeparator() if act is None else menu.addAction(act)
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    # ---- análisis en cola -------------------------------------------------
+    def analyze_songs(self, ids: list[int], first: bool = False) -> int:
+        """Pone en cola las canciones (pistas y letra), en el orden dado. Devuelve cuántas."""
+        queued = [sid for sid in ids if self.jobs.enqueue_analysis(sid)]
+        if first and queued:
+            current = self.jobs.current
+            rest = [s for s in self.jobs.pending_songs() if s not in queued]
+            self.jobs.set_song_order([s for s in queued if s != current] + rest)
+        self.refresh()
+        return len(queued)
+
+    def analyze_selected(self, first: bool = False) -> None:
+        ids = self.selected_ids()
+        if not ids:
+            self.statusBar().showMessage("Selecciona primero las canciones que quieres analizar.", 6000)
+            return
+        n = self.analyze_songs(ids, first=first)
+        if n == 0:
+            self.statusBar().showMessage("Esas canciones ya están analizadas (pistas y letra sincronizada).", 6000)
+
+    def analyze_pending(self) -> None:
+        ids = [self.table.item(r, 0).data(Qt.UserRole) for r in range(self.table.rowCount())]
+        ids = [sid for sid in ids if (s := self.library.get(sid)) and self._needs_analysis(s)
+               and s.status != lib.ERROR]
+        n = self.analyze_songs(ids)
+        self.statusBar().showMessage(f"{n} canción(es) añadida(s) a la cola." if n
+                                     else "No hay canciones pendientes de analizar.", 8000)
+
+    # ---- carpetas de música ----------------------------------------------
+    def open_folders(self) -> None:
+        dlg = FoldersDialog(self.settings.music_folders, self)
+        dlg.exec()
+        new = dlg.folders()
+        changed = new != self.settings.music_folders
+        if changed:
+            self.settings.music_folders = new
+            self.settings.save()
+        if dlg.rescan and new:
+            self.scan_music_folders()
+
+    def add_music_folder(self, folder: Path) -> None:
+        path = str(folder)
+        if path not in self.settings.music_folders:
+            self.settings.music_folders.append(path)
+            self.settings.save()
+        self.scan_music_folders()
+
+    def scan_music_folders(self) -> None:
+        folders = [Path(f) for f in self.settings.music_folders]
+        if folders:
+            self.statusBar().showMessage("Revisando las carpetas de música…")
+            self.scanner.scan(folders)
+
+    def _scan_progress(self, done: int, total: int, name: str) -> None:
+        if total and name:
+            self.statusBar().showMessage(f"Añadiendo canciones nuevas… {done + 1} de {total}: {name}")
+            if done % 25 == 0:
+                self.refresh()
+
+    def _scan_finished(self, added: list, errors: list) -> None:
+        self.refresh()
+        if added:
+            self.statusBar().showMessage(
+                f"{len(added)} canción(es) nueva(s) en la biblioteca. Selecciónalas y pulsa “Analizar” "
+                "(o “Analizar todo lo pendiente”).", 15000)
+        else:
+            self.statusBar().showMessage("Carpetas revisadas: no hay canciones nuevas.", 6000)
+        if errors:
+            print("Revisión de carpetas:", *errors[:50], sep="\n  ")
 
     def import_dialog(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
@@ -507,6 +646,7 @@ class MainWindow(QMainWindow):
         dlg.exec()
         self._update_engine_status()
         if dlg.succeeded:
+            self.jobs.restore()  # la cola guardada que no se pudo empezar sin motor
             # Reintentar las canciones que fallaron por falta del motor
             for song in self.library.all_songs():
                 if song.status == lib.ERROR and "motor de IA" in song.error:
@@ -539,7 +679,7 @@ class MainWindow(QMainWindow):
                                                                                   lib.LYR_WORKING)))
         if song is None:
             self.song_title.setText("Elige una canción")
-            self.song_status.setText("Importa MP3 o FLAC y la app separará las pistas automáticamente.")
+            self.song_status.setText("Selecciona canciones y pulsa “Analizar” para separar las pistas y sincronizar la letra.")
             self.job_bar.hide()
             self.btn_separate.hide()
             self.mixer_box.setEnabled(False)
@@ -641,6 +781,7 @@ class MainWindow(QMainWindow):
         col = 3 if kind == SEPARATE else 4
         store = self.progress_by_song if kind == SEPARATE else self.lyrics_progress
         store[song_id] = (frac, msg)
+        self.queue_panel.set_progress(song_id, kind, frac, msg)
         label = "Separando…" if kind == SEPARATE else "Sincronizando…"
         for row in range(self.table.rowCount()):
             item = self.table.item(row, col)
@@ -662,6 +803,16 @@ class MainWindow(QMainWindow):
             self.player.unload()  # recargar con las pistas nuevas
         self.refresh()
 
+    def _queue_changed(self) -> None:
+        # Actualizar la posición en cola de la columna Pistas sin reconstruir la tabla
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 3)
+            if not item or not item.text().startswith("En cola"):
+                continue
+            song = self.library.get(item.data(Qt.UserRole))
+            if song and song.status == lib.QUEUED:
+                item.setText(self._status_text(song))
+
     def _on_failed(self, song_id: int, kind: str, message: str) -> None:
         song = self.library.get(song_id)
         name = song.display_name if song else f"#{song_id}"
@@ -675,9 +826,13 @@ class MainWindow(QMainWindow):
 
     def dropEvent(self, event):
         paths = [Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()]
-        self.import_files(paths)
+        # Una carpeta soltada pasa a ser carpeta de música (sin copiar nada); los archivos se importan
+        for folder in [p for p in paths if p.is_dir()]:
+            self.add_music_folder(folder)
+        self.import_files([p for p in paths if not p.is_dir()])
 
     def closeEvent(self, event):
         self.player.stop()
+        self.scanner.stop()
         self.jobs.shutdown()
         super().closeEvent(event)

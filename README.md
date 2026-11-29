@@ -1,4 +1,4 @@
-# Karaoke IA (versión 0.3 – fases 1 y 2)
+# Karaoke IA (versión 0.4 – fases 1 y 2)
 
 Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
 El plan completo está en [PLAN.md](PLAN.md).
@@ -14,6 +14,13 @@ El plan completo está en [PLAN.md](PLAN.md).
 - Guarda todo en la **biblioteca** (`biblioteca/` dentro de esta carpeta). Si importas la misma canción dos veces, no la repite.
 - Reproductor de prueba con **volumen, silencio y solo por pista** (la voz arranca al 15 %, como voz guía).
 - Elegir la **salida de audio**, incluidos los dispositivos **ASIO**.
+
+### Carpetas de música y cola de análisis
+- **Carpetas de música…**: elige las carpetas donde tienes tus canciones. Todos los MP3 y FLAC (también en subcarpetas) aparecen en la biblioteca **sin copiarse**: la app los lee desde donde están. Se revisan al abrir la app y con **Revisar ahora**. Soltar una carpeta en la ventana la añade también.
+- Las canciones nuevas **no se analizan solas**. Selecciónalas y pulsa **Analizar** (separa las pistas y sincroniza la letra) o **Analizar todo lo pendiente**. Con el botón derecho también puedes **Analizar a continuación**.
+- **Cola de análisis** bajo la biblioteca: muestra qué se está haciendo y qué viene después. Cambia el orden arrastrando o con **Poner la primera**, **Subir**, **Bajar** y **Quitar de la cola**. Cada canción queda lista (pistas y letra) antes de pasar a la siguiente. La cola **se guarda**: si cierras la app, al abrirla sigue por donde iba y en el mismo orden (la canción que estaba a medias empieza de nuevo).
+- El filtro junto al buscador muestra **Sin analizar**, **En cola**, **Listas para cantar** o **Con errores**.
+- Si borras de la biblioteca una canción de una carpeta de música, tu archivo no se toca y no vuelve a aparecer al revisar (impórtala a mano si la quieres de nuevo).
 
 ### Letra (fase 2)
 - Al terminar de separar una canción, la app **busca la letra sola** en LRCLIB (y en lyrics.ovh si no está) y la **sincroniza palabra a palabra** escuchando la pista de voz, con IA en tu GPU.
@@ -41,7 +48,7 @@ Solo necesitas el driver de NVIDIA actualizado.
 - Se conservan siempre: la biblioteca y los ajustes (`Música\Karaoke IA`), el motor de IA y los modelos (`%LOCALAPPDATA%\Karaoke IA`). Nada de eso se vuelve a descargar.
 
 ## Uso
-- Importa canciones con **Importar canciones…** o arrastrándolas a la ventana.
+- Elige tus **Carpetas de música…** o importa canciones sueltas con **Importar canciones…** (se copian a la biblioteca y se analizan solas).
 - En **Ajustes…** puedes elegir el modelo de máxima calidad (`htdemucs_ft`), unas 4 veces más lento, y si la letra se busca, se sincroniza o se transcribe sola.
 - Botón **Sincronizar letra** de la barra: lo hace para todas las canciones seleccionadas.
 
