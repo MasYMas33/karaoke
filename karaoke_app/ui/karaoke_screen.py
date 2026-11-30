@@ -18,6 +18,10 @@ completa, mientras la ventana principal sigue en el portátil. Se maneja con el 
     Ctrl B   música entre turnos sí / no (Mayús B: siguiente tema)
     F11 / F  pantalla completa       P      llevar a la otra pantalla
     Ctrl + / Ctrl −  tamaño de la letra       Esc  salir de pantalla completa / cerrar
+    R        oírte por los altavoces sí / no (0.13)
+    S        saltar la intro, la parte instrumental o el final
+    L        volver a cantar esta línea   Mayús ← / Mayús →  línea anterior / siguiente
+    A        aspecto de la letra (tipo, colores, contorno, posición)
 """
 from __future__ import annotations
 
@@ -32,7 +36,9 @@ from PySide6.QtGui import (
     QFontMetricsF,
     QGuiApplication,
     QLinearGradient,
+    QImage,
     QPainter,
+    QPainterPath,
     QPen,
     QRadialGradient,
 )
@@ -48,6 +54,7 @@ from ..karaoke_timeline import (
     ScreenState,
     Timeline,
 )
+from ..lyric_style import SIDE_PAD, LyricStyle
 from ..lyrics import CHAR_LANGUAGES
 from ..pitch import note_name
 from ..scoring import fold
@@ -63,8 +70,9 @@ TEXT_NEXT = QColor(255, 255, 255, 165)
 MUTED = QColor(190, 180, 200)
 SHADOW = QColor(0, 0, 0, 170)
 NEXT_TURN_DELAY = 10.0  # segundos entre una canción y el siguiente turno
-HINTS = ("Espacio pausa · Re Pág/Av Pág micro · ↑/↓ música · G voz guía · ←/→ 5 s · M mezclador · "
-         "N siguiente turno · T guía de tono · Ctrl+↑/↓ tono · F11 pantalla completa · clic derecho: todo")
+HINTS = ("Espacio pausa · Re Pág/Av Pág micro · ↑/↓ música · G voz guía · ←/→ 5 s · L repetir línea · "
+         "S saltar · R oírte · N siguiente turno · Ctrl+↑/↓ tono · F11 pantalla completa · clic derecho: todo")
+EMOJI_FAMILIES = ["Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", "Segoe UI Symbol"]
 QR_DARK = QColor(20, 18, 28)
 QR_CARD = QColor(255, 255, 255)
 VOLUME_OSD_S = 2.0   # lo que se ve el indicador grande de volumen
@@ -77,9 +85,12 @@ GUIDE_PAST = 1.6   # segundos de guía que se ven ya pasados
 GUIDE_AHEAD = 4.4  # y por venir
 
 
-def _font(px: float, bold: bool = True) -> QFont:
+FONT_FAMILIES = ["Segoe UI", "Nunito", "Noto Sans", "DejaVu Sans", "Arial"]
+
+
+def _font(px: float, bold: bool = True, family: str = "") -> QFont:
     f = QFont()
-    f.setFamilies(["Segoe UI", "Nunito", "Noto Sans", "DejaVu Sans", "Arial"])
+    f.setFamilies(([family] if family else []) + FONT_FAMILIES)
     f.setPixelSize(max(8, int(px)))
     f.setWeight(QFont.Bold if bold else QFont.Normal)
     return f
@@ -138,6 +149,11 @@ class KaraokeCanvas(QWidget):
         self.party_url = ""
         self.qr_in_song = False    # QR pequeño también mientras se canta (tecla Q)
         self.bgm_title = ""        # tema que suena entre turnos
+        # Personalización (0.13)
+        self.lyric_style = LyricStyle()  # aspecto de la letra
+        self.avatar_for = lambda _name: None  # nombre -> (emoji, color, QImage o None)
+        self.skip_hint = ""        # «Saltar la intro» si la tecla S puede saltar algo
+        self._paths: dict = {}     # contornos de las líneas ya calculados (no se rehacen cada fotograma)
 
     # ---- utilidades de dibujo ---------------------------------------------
     def _text(self, p: QPainter, rect: QRectF, text: str, font: QFont, color: QColor,
@@ -246,6 +262,9 @@ class KaraokeCanvas(QWidget):
                 self._paint_instrumental(p, w, h, st)
             elif st.phase == OUTRO:
                 self._paint_message(p, w, h, "♪", "Fin de la letra")
+            if st is not None and st.phase in (INTRO, INSTRUMENTAL, OUTRO) and self.skip_hint \
+                    and not self.finished:
+                self._paint_skip_hint(p, w, h)
             else:
                 self._paint_guide(p, w, h)
                 self._paint_lines(p, w, h, st)
@@ -333,7 +352,7 @@ class KaraokeCanvas(QWidget):
         if not self.show_guide or ses is None:
             return
         ref = ses.reference
-        lane = QRectF(w * 0.04, h * 0.145, w * 0.92, h * 0.175)
+        lane = QRectF(*self.lyric_style.guide_rect(w, h))
         if ref is None:
             if ses.analyzing:
                 self._text(p, lane, "Preparando la guía de tono…", _font(h * 0.022, False),
@@ -452,12 +471,18 @@ class KaraokeCanvas(QWidget):
                    _font(h * 0.08), ACCENT)
         self._stars(p, QPointF(w / 2, y + h * 0.17), h * 0.045, r.stars)
         extra = ""
+        mine = res.personal_best
         if res.new_record and res.best is not None:
             extra = "¡Nuevo récord de la canción!"
         elif res.best is not None:
             best = res.best
             extra = f"Récord: {best.get('score', 0):,}".replace(",", ".") + (
                 f" ({best['singer']})" if best.get("singer") else "")
+        if res.singer and mine is not None and not res.new_record:
+            mine_score = mine.get("score", 0)
+            extra += ("  ·  " if extra else "") + (
+                "¡Tu mejor nota en esta canción!" if r.score > mine_score
+                else f"Tu récord: {mine_score:,}".replace(",", "."))
         if extra:
             self._text(p, QRectF(0, y + h * 0.215, w, h * 0.04), extra, _font(h * 0.026, False), MUTED)
         return y + h * 0.27
@@ -482,6 +507,48 @@ class KaraokeCanvas(QWidget):
             self._stars(p, QPointF(w * 0.62 + step * 2.5, yy + row / 2), size, res.rating.stars)
         return y + h * 0.09 + row * len(ranked) + h * 0.02
 
+    # ---- avatares (0.13) ---------------------------------------------------------
+    def _avatar(self, p: QPainter, center: QPointF, radius: float, name: str) -> bool:
+        """Círculo con la foto o el emoji del perfil de `name`. False si no tiene perfil."""
+        info = self.avatar_for(name) if name else None
+        if not info:
+            return False
+        emoji, color, photo = info
+        rect = QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2)
+        p.save()
+        p.setPen(QPen(QColor(255, 255, 255, 220), max(1.5, radius * 0.08)))
+        p.setBrush(QColor(color))
+        p.drawEllipse(rect)
+        if isinstance(photo, QImage) and not photo.isNull():
+            clip = QPainterPath()
+            clip.addEllipse(rect.adjusted(2, 2, -2, -2))
+            p.setClipPath(clip)
+            p.drawImage(rect, photo)
+        else:
+            f = QFont()
+            f.setFamilies(EMOJI_FAMILIES)
+            f.setPixelSize(max(8, int(radius * 1.15)))
+            p.setFont(f)
+            p.setPen(TEXT)
+            p.drawText(rect, Qt.AlignCenter, emoji)
+        p.restore()
+        return True
+
+    def _name_line(self, p: QPainter, rect: QRectF, name: str, fallback: str, font: QFont) -> None:
+        """Nombre en grande y centrado, con su avatar delante si tiene perfil."""
+        text = name or fallback
+        if not name or not self.avatar_for(name):
+            self._text(p, rect, text, font, ACCENT)
+            return
+        fm = QFontMetricsF(font)
+        r = fm.height() * 0.5
+        tw = min(fm.horizontalAdvance(text), rect.width() * 0.8)
+        total = r * 2 + r * 0.5 + tw
+        x = rect.center().x() - total / 2
+        self._avatar(p, QPointF(x + r, rect.center().y()), r, name)
+        self._text(p, QRectF(x + r * 2.5, rect.y(), tw + 8, rect.height()), text, font, ACCENT,
+                   Qt.AlignLeft | Qt.AlignVCenter)
+
     def _paint_header(self, p: QPainter, w: float, h: float) -> None:
         if self.duration > 0:
             self._bar(p, QRectF(0, 0, w, max(3, h * 0.005)), self.t / self.duration)
@@ -505,8 +572,10 @@ class KaraokeCanvas(QWidget):
         if self.singer:
             f = _font(h * 0.026)
             tw = QFontMetricsF(f).horizontalAdvance(f"Canta: {self.singer}")
-            self._pill(p, QPointF(w - pad - tw / 2 - h * 0.02, h * 0.03 + fm.height() * 1.55),
-                       f"Canta: {self.singer}", f, QColor(200, 70, 160, 200), TEXT)
+            rect = self._pill(p, QPointF(w - pad - tw / 2 - h * 0.02, h * 0.03 + fm.height() * 1.55),
+                              f"Canta: {self.singer}", f, QColor(200, 70, 160, 200), TEXT)
+            self._avatar(p, QPointF(rect.left() - rect.height() * 0.65, rect.center().y()),
+                         rect.height() * 0.55, self.singer)
 
     # ---- modo fiesta: código QR ----------------------------------------------------
     def _paint_qr(self, p: QPainter, rect: QRectF) -> None:
@@ -573,7 +642,7 @@ class KaraokeCanvas(QWidget):
         if self.upcoming and self.party_qr is not None:
             singer, song = self.upcoming[0]
             self._text(p, QRectF(0, h * 0.38, w, h * 0.05), "Siguiente", _font(h * 0.032, False), MUTED)
-            self._text(p, QRectF(0, h * 0.43, w, h * 0.1), singer or song, _font(h * 0.075), ACCENT)
+            self._name_line(p, QRectF(0, h * 0.43, w, h * 0.1), singer, song, _font(h * 0.075))
             if singer:
                 self._text(p, QRectF(0, h * 0.53, w, h * 0.06), song, _font(h * 0.04), TEXT)
             f = _font(h * 0.027, False)
@@ -603,8 +672,10 @@ class KaraokeCanvas(QWidget):
         if self.artist:
             self._text(p, QRectF(0, h * 0.42, w, h * 0.07), self.artist, _font(h * 0.045, False), MUTED)
         if self.singer:
-            self._pill(p, QPointF(w / 2, h * 0.56), f"Canta: {self.singer}", _font(h * 0.036),
-                       ACCENT_DARK, TEXT)
+            rect = self._pill(p, QPointF(w / 2, h * 0.56), f"Canta: {self.singer}", _font(h * 0.036),
+                              ACCENT_DARK, TEXT)
+            self._avatar(p, QPointF(rect.left() - rect.height() * 0.75, rect.center().y()),
+                         rect.height() * 0.62, self.singer)
         left = st.gap_left or 0
         first = self.timeline.first_start if self.timeline else None
         self._text(p, QRectF(0, h * 0.64, w, h * 0.05), f"La letra empieza en {int(left) + 1} s",
@@ -623,7 +694,7 @@ class KaraokeCanvas(QWidget):
             self._paint_line(p, w, h * 0.74, st.next_line, None, small=True)
 
     def _paint_lines(self, p: QPainter, w: float, h: float, st: ScreenState) -> None:
-        ys = (h * 0.47, h * 0.66)
+        ys = self.lyric_style.line_ys(h)
         for slot, index in enumerate(st.slots):
             if index is None:
                 continue
@@ -631,31 +702,75 @@ class KaraokeCanvas(QWidget):
             self._paint_line(p, w, ys[slot], index, self.t if active else None)
             if active and st.countdown is not None:
                 self._paint_countdown(p, w, ys[slot], st.countdown)
+        if self.skip_hint:
+            self._paint_skip_hint(p, w, h)
 
     def _line_font(self, w: float, h: float, text: str, small: bool) -> QFont:
+        st = self.lyric_style
         px = h * (0.05 if small else 0.075) * self.text_scale
-        font = _font(px)
+        font = _font(px, st.bold, st.font)
         width = QFontMetricsF(font).horizontalAdvance(text)
-        limit = w * 0.92
+        limit = w * (0.92 if st.halign == "centro" else 1 - 2 * SIDE_PAD)
         if width > limit:  # la línea no cabe: se encoge hasta que quepa
-            font = _font(px * limit / width)
+            font = _font(px * limit / width, st.bold, st.font)
         return font
+
+    def _text_path(self, text: str, font: QFont) -> QPainterPath:
+        """Contorno de una línea (con la línea base en y = 0). Se guarda: dibujarlo es rápido,
+        calcularlo no tanto, y la misma línea se pinta unas 60 veces por segundo."""
+        key = (text, font.family(), font.pixelSize(), font.weight())
+        path = self._paths.get(key)
+        if path is None:
+            if len(self._paths) > 48:
+                self._paths.clear()
+            path = QPainterPath()
+            path.addText(0, 0, font, text)
+            self._paths[key] = path
+        return path
+
+    def _paint_skip_hint(self, p: QPainter, w: float, h: float) -> None:
+        self._pill(p, QPointF(w / 2, h * 0.92), f"S · {self.skip_hint}", _font(h * 0.022),
+                   QColor(0, 0, 0, 140), TEXT)
 
     def _paint_line(self, p: QPainter, w: float, y: float, index: int, t: float | None, small: bool = False) -> None:
         tl = self.timeline
+        st = self.lyric_style
         line = tl.lines[index]
         sep = "" if self.language in CHAR_LANGUAGES else " "
         words = [wd.text for wd in line.words] or [line.text]
+        if st.uppercase:
+            words = [wd.upper() for wd in words]
         text = sep.join(words)
         font = self._line_font(w, self.height(), text, small)
         fm = QFontMetricsF(font)
         tw = fm.horizontalAdvance(text)
-        x0 = (w - tw) / 2
+        x0 = st.line_x(w, tw)
         rect = QRectF(x0 - 4, y - fm.height() / 2, tw + 8, fm.height())
-        base = TEXT if t is not None else (TEXT_NEXT if not small else QColor(255, 255, 255, 120))
-        self._text(p, rect, text, font, base, Qt.AlignLeft | Qt.AlignVCenter)
+        base = QColor(st.text)
         if t is None:
+            base.setAlpha(165 if not small else 120)
+        sung = QColor(st.sung)
+        fill_x = self._fill_x(tl, index, t, words, text, sep, fm) if t is not None else 0.0
+        if st.outline > 0:
+            self._paint_outlined(p, text, font, fm, x0, y, base, sung, fill_x)
             return
+        if st.shadow:
+            self._text(p, rect, text, font, base, Qt.AlignLeft | Qt.AlignVCenter)
+        else:
+            p.setFont(font)
+            p.setPen(base)
+            p.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter, text)
+        if fill_x <= 0:
+            return
+        p.save()
+        p.setClipRect(QRectF(rect.x(), rect.y() - 4, fill_x + 4, rect.height() + 8))
+        p.setFont(font)
+        p.setPen(sung)
+        p.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter, text)
+        p.restore()
+
+    def _fill_x(self, tl: Timeline, index: int, t: float, words: list, text: str, sep: str,
+                fm: QFontMetricsF) -> float:
         # Hasta dónde llega el relleno: palabra a palabra, avanzando dentro de la palabra que suena
         fills = tl.fill(index, t)
         fill_x = 0.0
@@ -668,13 +783,27 @@ class KaraokeCanvas(QWidget):
                 break
             fill_x = start_x + ww * frac
             offset += len(word) + len(sep)
-        if fill_x <= 0:
-            return
+        return fill_x
+
+    def _paint_outlined(self, p: QPainter, text: str, font: QFont, fm: QFontMetricsF, x0: float, y: float,
+                        base: QColor, sung: QColor, fill_x: float) -> None:
+        """Letra con contorno: el trazo va por fuera y el relleno encima."""
+        st = self.lyric_style
+        path = self._text_path(text, font)
+        px = font.pixelSize()
+        baseline = y - fm.height() / 2 + fm.ascent()
+        outline = QColor(st.outline_color)
+        outline.setAlpha(base.alpha())
         p.save()
-        p.setClipRect(QRectF(rect.x(), rect.y() - 4, fill_x + 4, rect.height() + 8))
-        p.setFont(font)
-        p.setPen(ACCENT)
-        p.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter, text)
+        p.translate(x0, baseline)
+        if st.shadow:
+            off = max(1.5, px / 22)
+            p.fillPath(path.translated(off, off * 1.3), SHADOW)
+        p.strokePath(path, QPen(outline, max(1.0, 2 * st.outline * px), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.fillPath(path, base)
+        if fill_x > 0:
+            p.setClipRect(QRectF(-4, -fm.ascent() - 4, fill_x + 4, fm.height() + 8))
+            p.fillPath(path, sung)
         p.restore()
 
     def _paint_countdown(self, p: QPainter, w: float, y: float, left: float) -> None:
@@ -684,8 +813,9 @@ class KaraokeCanvas(QWidget):
         gap = r * 3.2
         lit = min(3, int(left) + 1)
         cy = y - h * 0.075 * self.text_scale
+        mid = {"izquierda": w * SIDE_PAD + gap, "derecha": w * (1 - SIDE_PAD) - gap}.get(self.lyric_style.halign, w / 2)
         for i in range(3):
-            cx = w / 2 + (i - 1) * gap
+            cx = mid + (i - 1) * gap
             on = i < lit
             p.setPen(Qt.NoPen)
             p.setBrush(ACCENT if on else QColor(255, 255, 255, 50))
@@ -719,7 +849,7 @@ class KaraokeCanvas(QWidget):
             if self.next_turn:
                 singer, song = self.next_turn
                 self._text(p, QRectF(0, h * 0.45, w, h * 0.05), "Siguiente", _font(h * 0.03, False), MUTED)
-                self._text(p, QRectF(0, h * 0.5, w, h * 0.09), singer or "Siguiente canción", _font(h * 0.07), ACCENT)
+                self._name_line(p, QRectF(0, h * 0.5, w, h * 0.09), singer, "Siguiente canción", _font(h * 0.07))
                 self._text(p, QRectF(0, h * 0.6, w, h * 0.06), song, _font(h * 0.04), TEXT)
                 if self.next_in is not None:
                     self._text(p, QRectF(0, h * 0.68, w, h * 0.05),
@@ -731,7 +861,7 @@ class KaraokeCanvas(QWidget):
         if self.next_turn:
             singer, song = self.next_turn
             self._text(p, QRectF(0, h * 0.28, w, h * 0.06), "Siguiente", _font(h * 0.036, False), MUTED)
-            self._text(p, QRectF(0, h * 0.36, w, h * 0.12), singer or "Siguiente canción", _font(h * 0.09), ACCENT)
+            self._name_line(p, QRectF(0, h * 0.36, w, h * 0.12), singer, "Siguiente canción", _font(h * 0.09))
             self._text(p, QRectF(0, h * 0.49, w, h * 0.07), song, _font(h * 0.045), TEXT)
             if self.next_in is not None:
                 self._text(p, QRectF(0, h * 0.62, w, h * 0.05),
@@ -781,6 +911,11 @@ class KaraokeWindow(QWidget):
         layout.addWidget(self.mixer_frame)
 
         self.canvas.text_scale = float(host.settings.karaoke_text_size or 1.0)
+        self.canvas.lyric_style = LyricStyle.from_dict(getattr(host.settings, "lyrics_style", None))
+        avatar = getattr(host, "avatar", None)
+        if callable(avatar):
+            self.canvas.avatar_for = avatar
+        self._style_dialog = None
         self._song_id: int | None = None
         self._lyrics_key = None
         self._labels: dict[int, str] = {}
@@ -908,6 +1043,8 @@ class KaraokeWindow(QWidget):
         c.paused = not player.playing
         c.finished = bool(player.length) and player.position >= player.length and not player.playing
         c.state = self.timeline.state(c.t) if self.timeline else None
+        c.skip_hint = (self.timeline.skip_label(c.t, c.duration)
+                       if self.timeline and player.playing and not c.finished else "")
         ses = getattr(host, "singing", None)
         if ses is not None:
             ses.update()
@@ -992,6 +1129,12 @@ class KaraokeWindow(QWidget):
             ("Siguiente tema de la música entre turnos", "Mayús+B", self.skip_bgm),
             ("Volver al principio", "Inicio", lambda: h.seek_to(0)),
             None,
+            ("Oírte por los altavoces sí / no", "R", self.toggle_monitor),
+            ("Saltar la intro, la parte instrumental o el final", "S", self.skip),
+            ("Volver a cantar esta línea", "L", self.repeat_line),
+            ("Línea anterior", "Mayús+←", lambda: self.step_line(-1)),
+            ("Línea siguiente", "Mayús+→", lambda: self.step_line(+1)),
+            None,
             ("Subir medio tono", "Ctrl+↑", lambda: self.change_tone(0, +1)),
             ("Bajar medio tono", "Ctrl+↓", lambda: self.change_tone(0, -1)),
             ("Más deprisa", "Ctrl+→", lambda: self.change_tone(+1, 0)),
@@ -1007,6 +1150,7 @@ class KaraokeWindow(QWidget):
             ("Llevar a la otra pantalla", "P", self.move_to_next_screen),
             ("Letra más grande", "Ctrl++", lambda: self.change_text_size(+0.1)),
             ("Letra más pequeña", "Ctrl+-", lambda: self.change_text_size(-0.1)),
+            ("Aspecto de la letra…", "A", self.edit_style),
             None,
             ("Cerrar la pantalla de karaoke", "", self.close),
         ]
@@ -1071,10 +1215,22 @@ class KaraokeWindow(QWidget):
             self.change_master(+0.05)
         elif key == Qt.Key_Down:
             self.change_master(-0.05)
+        elif key == Qt.Key_Left and mods & Qt.ShiftModifier:
+            self.step_line(-1)
+        elif key == Qt.Key_Right and mods & Qt.ShiftModifier:
+            self.step_line(+1)
         elif key == Qt.Key_Left:
             h.seek_to(h.player.time - 5)
         elif key == Qt.Key_Right:
             h.seek_to(h.player.time + 5)
+        elif key == Qt.Key_R:
+            self.toggle_monitor()
+        elif key == Qt.Key_S:
+            self.skip()
+        elif key == Qt.Key_L:
+            self.repeat_line()
+        elif key == Qt.Key_A:
+            self.edit_style()
         elif key == Qt.Key_Home:
             h.seek_to(0)
         elif ctrl and key == Qt.Key_M:
@@ -1245,6 +1401,74 @@ class KaraokeWindow(QWidget):
         song.video_offset = offset
         self.host.library.update(song.id, video_offset=offset)
         self.show_osd(f"Vídeo {offset:+.1f} s".replace(".", ","))
+
+    # ---- personalización y ensayo (0.13) ------------------------------------------
+    def toggle_monitor(self) -> None:
+        """Tecla R: oírse o no por los altavoces (el tono y la puntuación siguen funcionando)."""
+        on = not self.host.player.mic_monitor
+        set_monitor = getattr(self.host, "set_mic_monitor", None)
+        if callable(set_monitor):
+            set_monitor(on)
+        else:
+            self.host.player.mic_monitor = on
+        msg = "Te oyes por los altavoces" if on else "Ya no te oyes por los altavoces (se sigue puntuando)"
+        if on and not self.host.player.mic_enabled:
+            msg += " · enciende el micro con Ctrl+M"
+        self.show_osd(msg, 2.2)
+
+    def _seek_song(self, target: float | None, what: str) -> None:
+        if target is None:
+            self.show_osd(what)
+            return
+        self.host.seek_to(target)
+        if not self.host.player.playing and target < self.host.player.duration:
+            self.host.toggle_play()
+
+    def skip(self) -> None:
+        tl, p = self.timeline, self.host.player
+        if tl is None or not tl.synced:
+            self.show_osd("Esta canción no tiene la letra sincronizada")
+            return
+        label = tl.skip_label(p.time, p.duration) or "Saltar"
+        target = tl.skip_target(p.time, p.duration)
+        self._seek_song(target, "No hay nada que saltar ahora")
+        if target is not None:
+            self.show_osd(label.replace("Saltar", "Saltada", 1) if label != "Saltar" else "Saltado")
+
+    def repeat_line(self) -> None:
+        tl = self.timeline
+        if tl is None or not tl.synced:
+            self.show_osd("Esta canción no tiene la letra sincronizada")
+            return
+        self._seek_song(tl.repeat_target(self.host.player.time), "No hay línea que repetir")
+        self.show_osd("Otra vez esta línea")
+
+    def step_line(self, delta: int) -> None:
+        tl = self.timeline
+        if tl is None or not tl.synced:
+            self.show_osd("Esta canción no tiene la letra sincronizada")
+            return
+        self._seek_song(tl.step_target(self.host.player.time, delta), "")
+        self.show_osd("Línea anterior" if delta < 0 else "Línea siguiente")
+
+    def apply_style(self, style: LyricStyle) -> None:
+        self.canvas.lyric_style = style
+        self.canvas._paths.clear()
+        self.canvas.update()
+
+    def edit_style(self) -> None:
+        from .lyrics_style_dialog import LyricsStyleDialog
+
+        before = LyricStyle.from_dict(self.host.settings.lyrics_style)
+        dlg = LyricsStyleDialog(self.host.settings, self, on_change=self.apply_style)
+        if dlg.exec():
+            dlg.apply()
+            self.host.settings.save()
+            self.canvas.text_scale = float(self.host.settings.karaoke_text_size or 1.0)
+            self.apply_style(LyricStyle.from_dict(self.host.settings.lyrics_style))
+        else:
+            self.apply_style(before)
+        self.setFocus()
 
     def toggle_mixer(self) -> None:
         show = not self.mixer_frame.isVisible()

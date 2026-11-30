@@ -23,6 +23,7 @@ class Result:
     rating: Rating
     best: dict | None       # récord anterior de la canción (antes de esta vez)
     new_record: bool
+    personal_best: dict | None = None  # récord anterior de quien canta en esta canción (0.13)
 
 
 def _trail() -> collections.deque:
@@ -179,8 +180,10 @@ class SingSession:
             rating = sc.rating
             name = self.mic_name(i)
             best = self.book.best(self.song_id) if self.song_id is not None else None
+            mine = self.book.best_for(self.song_id, name) if self.song_id is not None else None
             results.append(Result(self.song_id, name, rating, best,
-                                  new_record=best is None or rating.score > best.get("score", 0)))
+                                  new_record=best is None or rating.score > best.get("score", 0),
+                                  personal_best=mine))
         if not results:
             return
         self._saved = True
