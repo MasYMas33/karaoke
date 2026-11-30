@@ -8,5 +8,8 @@ soundfile>=0.12.1
 mutagen>=1.47
 numpy>=1.26
 scipy>=1.13
+# fase 5: cambio de tono/velocidad (Rubber Band) y vídeo (FFmpeg)
+pedalboard>=0.9.8
+av>=12
 pytest>=8
 transformers>=4.56

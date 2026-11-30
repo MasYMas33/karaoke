@@ -44,6 +44,7 @@ class SingSession:
         self.results: list[Result] = []
         self._last_t = 0.0
         self._saved = False
+        self._shifted = None  # (referencia original, semitonos, referencia transpuesta)
         self._key_ref = None
 
     # ---- compatibilidad: el primer micro ------------------------------------
@@ -93,8 +94,18 @@ class SingSession:
 
     @property
     def reference(self) -> Reference | None:
+        """Tono de la voz original, subido o bajado con el cambio de tono de la canción."""
         ref = self.loader.result
-        return ref if ref is not None and ref.has_voice else None
+        if ref is None or not ref.has_voice:
+            return None
+        semis = int(getattr(self.player, "semitones", 0) or 0)
+        if not semis:
+            return ref
+        cached = self._shifted
+        if cached is None or cached[0] is not ref or cached[1] != semis:
+            cached = (ref, semis, Reference(ref.midi + semis, ref.hop))
+            self._shifted = cached
+        return cached[2]
 
     @property
     def analyzing(self) -> bool:
@@ -123,6 +134,11 @@ class SingSession:
         while len(self.trails) < n:
             self.trails.append(_trail())
         if ref is not None:
+            for i in range(len(self.scorers)):
+                old = self.scorers[i]
+                if old is not None and old.ref is not ref:  # cambio de tono: se conserva lo cantado
+                    self.scorers[i] = Scorer(ref, self.settings.score_difficulty)
+                    self.scorers[i].carry_over(old)
             while len(self.scorers) < n:
                 self.scorers.append(Scorer(ref, self.settings.score_difficulty))
             if self._key_ref is not ref:  # tonalidad de la canción para el auto-tune

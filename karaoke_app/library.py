@@ -81,6 +81,10 @@ MIGRATIONS = {
     "lyrics_status": "TEXT NOT NULL DEFAULT ''",
     "lyrics_source": "TEXT NOT NULL DEFAULT ''",
     "lyrics_error": "TEXT NOT NULL DEFAULT ''",
+    # fase 5: vídeo propio de la canción y tono/velocidad guardados para ella
+    "video_offset": "REAL NOT NULL DEFAULT 0",
+    "key_shift": "INTEGER NOT NULL DEFAULT 0",
+    "tempo": "REAL NOT NULL DEFAULT 1",
 }
 
 
@@ -107,6 +111,9 @@ class Song:
     lyrics_status: str = ""
     lyrics_source: str = ""
     lyrics_error: str = ""
+    video_offset: float = 0.0   # segundos que se adelanta (+) o retrasa (−) el vídeo
+    key_shift: int = 0          # semitonos guardados para esta canción
+    tempo: float = 1.0          # velocidad guardada para esta canción
 
     @property
     def folder_path(self) -> Path:
@@ -134,6 +141,15 @@ class Song:
         from .lyrics import Lyrics
 
         return Lyrics.load(self.folder_path) if self.folder else None
+
+    @property
+    def video_path(self) -> Path | None:
+        """Vídeo propio de la canción (elegido a mano o encontrado junto al audio)."""
+        if self.video_file:
+            p = Path(self.video_file)
+            p = p if p.is_absolute() else self.folder_path / p
+            return p if p.exists() else None
+        return None
 
     def stem_path(self, name: str) -> Path:
         return self.stems_dir / f"{name}.flac"
@@ -176,6 +192,19 @@ def quick_hash(path: Path) -> str:
             f.seek(-(1 << 20), 2)
             h.update(f.read(1 << 20))
     return "q:" + h.hexdigest()
+
+
+def find_side_video(source: Path) -> Path | None:
+    """Vídeo con el mismo nombre que el audio en su misma carpeta (p. ej. Canción.mp3 y Canción.mp4)."""
+    source = Path(source)
+    try:
+        for ext in sorted(config.VIDEO_EXTENSIONS):
+            for cand in (source.with_suffix(ext), source.with_suffix(ext.upper())):
+                if cand.is_file():
+                    return cand.resolve()
+    except OSError:
+        pass
+    return None
 
 
 def _now() -> str:
@@ -270,6 +299,7 @@ class Library:
             return existing
 
         meta = read_metadata(source)
+        video = find_side_video(source)
         now = _now()
         with self._lock:
             cur = self._conn.execute(
@@ -291,7 +321,8 @@ class Library:
                 self._conn.commit()
                 raise
             self._conn.execute(
-                "UPDATE songs SET folder=?, original_file=? WHERE id=?", (folder, original, song_id)
+                "UPDATE songs SET folder=?, original_file=?, video_file=? WHERE id=?",
+                (folder, original, str(video) if video else "", song_id),
             )
             self._conn.commit()
         return self.get(song_id)

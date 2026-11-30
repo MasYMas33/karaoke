@@ -4,6 +4,9 @@ sounddevice>=0.4.6
 soundfile>=0.12.1
 mutagen>=1.47
 numpy>=2
+# fase 5: cambio de tono y velocidad (Rubber Band) y vídeos (FFmpeg incluido)
+pedalboard>=0.9.8
+av>=12
 # dependencias de Demucs y de audio-separator (RoFormer). Los paquetes que piden PyTorch
 # (demucs, julius, audio-separator, rotary-embedding-torch) se instalan con --no-deps.
 einops

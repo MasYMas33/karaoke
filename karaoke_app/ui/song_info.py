@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from .. import config
 from .. import library as lib
@@ -40,6 +40,9 @@ class SongInfoPanel(QWidget):
     mixer_requested = Signal()
     sing_requested = Signal()   # abrir la pantalla de karaoke con esta canción
     turn_requested = Signal()   # añadirla a los turnos
+    video_choose = Signal()     # elegir el vídeo propio de la canción
+    video_offset = Signal()     # ajustar su sincronía
+    video_remove = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -100,9 +103,16 @@ class SongInfoPanel(QWidget):
         scroll.setWidget(self.details)
         outer.addWidget(scroll, 1)
 
-        self.btn_folder = QPushButton("Abrir la carpeta del archivo")
+        bottom = QHBoxLayout()
+        bottom.setSpacing(4)
+        self.btn_video = QPushButton("Vídeo…")
+        self.btn_video.setToolTip("Poner un vídeo propio a la canción (se ve detrás de la letra)")
+        self.btn_video.clicked.connect(self._video_menu)
+        self.btn_folder = QPushButton("Abrir su carpeta")
         self.btn_folder.clicked.connect(self._open_folder)
-        outer.addWidget(self.btn_folder)
+        bottom.addWidget(self.btn_video)
+        bottom.addWidget(self.btn_folder, 1)
+        outer.addLayout(bottom)
 
         self.empty = QLabel("Elige una canción de la biblioteca para ver aquí su información.")
         self.empty.setObjectName("hint")
@@ -116,7 +126,7 @@ class SongInfoPanel(QWidget):
         has = song is not None
         for w in (self.title, self.artist, self.badge, self.btn_sing, self.btn_turn,
                   self.btn_play, self.btn_lyrics, self.btn_mixer,
-                  self.details.parentWidget().parentWidget(), self.btn_folder):
+                  self.details.parentWidget().parentWidget(), self.btn_folder, self.btn_video):
             w.setVisible(has)
         self.empty.setVisible(not has)
         if not has:
@@ -203,7 +213,37 @@ class SongInfoPanel(QWidget):
         if song.lyrics_error:
             add("Aviso", f"<span style='color:#f0b35a'>{e(song.lyrics_error)}</span>")
         section("LETRA")
+
+        video = song.video_path
+        if video is not None:
+            add("Vídeo", e(video.name))
+            if song.video_offset:
+                add("Sincronía", f"{song.video_offset:+.2f} s".replace(".", ","))
+        elif song.video_file:
+            add("Vídeo", f"<span style='color:#ff6b6b'>{e(Path(song.video_file).name)} (no se encuentra)</span>")
+        else:
+            add("Vídeo", "— (se ven los vídeos de fondo)")
+        if song.key_shift or abs((song.tempo or 1.0) - 1.0) > 1e-6:
+            parts = []
+            if song.key_shift:
+                parts.append(f"{song.key_shift:+d} semitonos")
+            if abs((song.tempo or 1.0) - 1.0) > 1e-6:
+                parts.append(f"{int(round((song.tempo or 1.0) * 100))} %")
+            add("Tono/velocidad", e(", ".join(parts)))
+        section("VÍDEO Y TONO")
         return "".join(sections)
+
+    def _video_menu(self) -> None:
+        if self.song is None:
+            return
+        menu = QMenu(self)
+        menu.addAction("Elegir vídeo…", self.video_choose.emit)
+        has = bool(self.song.video_file)
+        act = menu.addAction("Sincronizar el vídeo…", self.video_offset.emit)
+        act.setEnabled(has)
+        act = menu.addAction("Quitar el vídeo", self.video_remove.emit)
+        act.setEnabled(has)
+        menu.exec(self.btn_video.mapToGlobal(self.btn_video.rect().bottomLeft()))
 
     def _open_folder(self) -> None:
         if self.song is None:

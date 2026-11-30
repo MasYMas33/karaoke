@@ -72,6 +72,12 @@ class Scorer:
         self.hit[:] = False
         self.last_hit = None
 
+    def carry_over(self, other: "Scorer") -> None:
+        """Seguir con lo cantado por otra puntuación (misma canción, p. ej. tras cambiar el tono)."""
+        if len(other.visited) == len(self.visited):
+            self.visited[:] = other.visited
+            self.hit[:] = other.hit
+
     def add(self, t: float, midi: float) -> None:
         ref = self.ref
         i = int(round(t / ref.hop))

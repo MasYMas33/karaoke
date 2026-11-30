@@ -68,9 +68,9 @@ poder empaquetarlo. Los modelos se descargan desde la app la primera vez, con ba
 - Hecho (0.8.2): dos salidas separadas (sala y cascos) con ruta por pista, varios micrófonos a la vez (hasta 4, duelo con ganador), auto-tune con tonalidad y escala, y detección de tonalidad de la canción.
 - Pendiente: prueba de latencia con pitido.
 
-### Fase 5 – Extras
-- Vídeo de fondo (carpeta de vídeos en bucle) o vídeo propio de la canción sincronizado.
-- Cambio de tono (transposición) y de velocidad sin cambiar el tono.
+### Fase 5 – Extras (en marcha, versión 0.9.0)
+- ✅ Vídeo de fondo (carpeta de vídeos en bucle, o fondo animado) o vídeo propio de la canción sincronizado (PyAV).
+- ✅ Cambio de tono (transposición) y de velocidad sin cambiar el tono (Rubber Band vía pedalboard, con caché).
 - Grabar la actuación (voz + música) a WAV/MP3.
 - Instalador / `.exe` con PyInstaller.
 

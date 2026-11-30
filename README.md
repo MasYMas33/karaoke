@@ -1,4 +1,4 @@
-# Karaoke IA (versión 0.8 – fases 1 a 4)
+# Karaoke IA (versión 0.9 – fases 1 a 5)
 
 Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
 El plan completo está en [PLAN.md](PLAN.md).
@@ -75,6 +75,18 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 ![Duelo de dos micros](docs/captura_duelo.png)
 
 ![Pistas a los cascos](docs/captura_mezclador_cascos.png)
+
+### Vídeos, tono y velocidad (fase 5)
+- **Vídeo de la canción**: si junto al audio hay un vídeo con el mismo nombre (`Canción.mp3` y `Canción.mp4`), la app lo encuentra sola. También puedes elegirlo a mano en la ficha de la canción con **Vídeo… > Elegir vídeo…** (MP4, MKV, WEBM, AVI, MOV…). El vídeo va siempre al ritmo de la canción: si saltas, pausas o cambias la velocidad, te sigue. Su sonido no se usa (suenan las pistas separadas).
+- Si el vídeo va desfasado: **Vídeo… > Sincronizar el vídeo…**, o en la pantalla de karaoke las teclas **[** y **]** (0,1 s cada vez). Se guarda para esa canción.
+- **Vídeos de fondo**: en **Ajustes > Pantalla de karaoke** elige una carpeta con vídeos; las canciones sin vídeo propio ponen uno al azar en bucle. **B** cambia a otro. Sin carpeta, un **fondo animado** que late con la música. **V** quita o pone el vídeo. También puedes elegir cuánto se oscurece el vídeo para que la letra se lea bien.
+- **Tono y velocidad**: debajo del mezclador (y en el de la pantalla de karaoke) hay **Tono − / +** (de −6 a +6 semitonos) y **Velocidad − / +** (del 70 al 130 %, de 5 en 5), y **Original** para volver. Cambiar el tono no cambia la velocidad y al revés (Rubber Band, pista por pista, así el mezclador sigue igual). En la pantalla de karaoke: **Ctrl+↑/↓** tono, **Ctrl+←/→** velocidad, **Ctrl+0** original.
+- La primera vez que pides un ajuste tarda unos segundos (se ve «Preparando…» y la canción sigue sonando como estaba); luego cambia sin cortes en el mismo punto. Cada ajuste se guarda en una caché (hasta 3 GB) y **se recuerda por canción**: la próxima vez empieza ya con su tono.
+- La letra, la guía de tono y la puntuación siguen al cambio: con +2 semitonos la guía sube 2 semitonos y se puntúa contra la nueva altura.
+
+![Vídeo de la canción](docs/captura_video.png)
+
+![Tono y velocidad](docs/captura_tono_velocidad.png)
 
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.

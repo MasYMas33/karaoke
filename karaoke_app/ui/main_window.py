@@ -46,6 +46,7 @@ from .. import __version__
 from ..mic_fx import FxParams
 from ..player import SAME_DEVICE, MultitrackPlayer, host_apis, input_devices, output_devices
 from ..singing import SingSession
+from .. import transform
 from ..separation import device_description
 from ..turns import TurnQueue
 from .folders import FolderScanner, FoldersDialog, QueuePanel
@@ -210,6 +211,27 @@ class SettingsDialog(QDialog):
         note.setWordWrap(True)
         layout.addWidget(note)
 
+        screen = group("Pantalla de karaoke")
+        self.video_mode = QComboBox()
+        for key, label in config.VIDEO_MODES.items():
+            self.video_mode.addItem(label, key)
+        self.video_mode.setCurrentIndex(max(0, self.video_mode.findData(settings.video_mode)))
+        screen.addRow("Fondo", self.video_mode)
+        folder_row = QHBoxLayout()
+        self.video_folder = QLineEdit(settings.video_folder)
+        self.video_folder.setPlaceholderText("Ninguna: fondo animado")
+        self.video_folder.setToolTip("Carpeta con vídeos (MP4, MKV, WEBM…) que se ponen en bucle detrás de la letra")
+        pick = QPushButton("Elegir…")
+        pick.clicked.connect(self._pick_video_folder)
+        folder_row.addWidget(self.video_folder, 1)
+        folder_row.addWidget(pick)
+        screen.addRow("Vídeos de fondo", folder_row)
+        self.video_dim = QSlider(Qt.Horizontal)
+        self.video_dim.setRange(0, 80)
+        self.video_dim.setValue(int(round(settings.video_dim * 100)))
+        self.video_dim.setToolTip("Cuánto se oscurece el vídeo para que la letra se lea bien")
+        screen.addRow("Oscurecer el vídeo", self.video_dim)
+
         lyr = group("Letra")
         self.auto_lyrics = QCheckBox("Buscar y sincronizar la letra al terminar de separar")
         self.auto_lyrics.setChecked(settings.auto_lyrics)
@@ -238,6 +260,11 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _pick_video_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Carpeta de vídeos de fondo", self.video_folder.text())
+        if folder:
+            self.video_folder.setText(folder)
 
     def _iem_changed(self) -> None:
         self.iem_pair.setEnabled(self.iem.currentData() == SAME_DEVICE)
@@ -286,6 +313,9 @@ class SettingsDialog(QDialog):
         self.settings.auto_transcribe = self.auto_transcribe.isChecked()
         self.settings.verify_lyrics = self.verify_lyrics.isChecked()
         self.settings.whisper_model = self.whisper.currentData()
+        self.settings.video_mode = self.video_mode.currentData()
+        self.settings.video_folder = self.video_folder.text().strip()
+        self.settings.video_dim = self.video_dim.value() / 100.0
         self.settings.save()
 
 
@@ -318,6 +348,7 @@ class MainWindow(QMainWindow):
         p.iem_volume = settings.iem_volume
         p.routes = dict(settings.routes or {})
         self.singing = SingSession(self.player, settings)
+        self.transformer = transform.Transformer()  # tono y velocidad (fase 5)
         self.current_song: lib.Song | None = None  # la elegida en la biblioteca
         self.loaded_id: int | None = None          # la que está cargada en el reproductor
         self.lyrics_version = 0                    # sube cada vez que cambia una letra
@@ -610,6 +641,7 @@ class MainWindow(QMainWindow):
 
         self.mixer_box = MixerPanel(self.player, self.settings)
         self.mixer_box.changed.connect(lambda: self.mixer_changed(self.mixer_box))
+        self.mixer_box.tone.tone_requested.connect(self.set_tone)
         self.strips = self.mixer_box.strips
 
         self.lyrics_panel = LyricsPanel(self.library)
@@ -746,6 +778,9 @@ class MainWindow(QMainWindow):
                                                          self.tabs.setCurrentWidget(self.mixer_box)))
         self.info_panel.sing_requested.connect(self.sing_selected)
         self.info_panel.turn_requested.connect(self.add_turns_selected)
+        self.info_panel.video_choose.connect(lambda: self.choose_video(self.info_panel.song))
+        self.info_panel.video_offset.connect(lambda: self.ask_video_offset(self.info_panel.song))
+        self.info_panel.video_remove.connect(lambda: self.remove_video(self.info_panel.song))
         self.turns_panel = TurnsPanel(self.library, self.turns)
         self.turns_panel.start_requested.connect(self.start_next_turn)
         self.turns_panel.add_requested.connect(self.add_turns_selected)
@@ -1339,12 +1374,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "No se pudo cargar la canción", str(exc))
             return False
         self.loaded_id = song.id
+        self._find_video(song)
+        self._apply_saved_tone(song)
         if self.now_singer and self._singer_song != song.id:
             self.now_singer = ""
         self._update_now_playing(song)
         return True
 
     def _unload(self) -> None:
+        self.transformer.cancel()
         self.player.unload()
         self.loaded_id = None
         self.now_singer = ""
@@ -1432,6 +1470,7 @@ class MainWindow(QMainWindow):
         self.settings.save()
 
     def _tick(self) -> None:
+        self._poll_tone()
         self.singing.set_song(self.loaded_song(), self.now_singer)
         self.singing.update()
         if self.pages.currentWidget() is self.mic_panel:
@@ -1452,6 +1491,125 @@ class MainWindow(QMainWindow):
                 self.pos_slider.setValue(0)
         if not self.player.playing and self.btn_play.text() == "Pausa":
             self.btn_play.setText("Reproducir")
+
+    # ---- tono y velocidad (fase 5) ----------------------------------------------
+    def _tone_song_key(self) -> str:
+        """Identifica las pistas cargadas (si se vuelven a separar, la caché ya no vale)."""
+        song = self.loaded_song()
+        if song is None:
+            return ""
+        parts = [str(song.id)]
+        for name in sorted(self.player.original_tracks):
+            path = song.original_path if name == "original" else song.stem_path(name)
+            try:
+                parts.append(f"{name}:{int(path.stat().st_mtime)}")
+            except OSError:
+                parts.append(name)
+        return "|".join(parts)
+
+    def tone_target(self) -> tuple[float, int]:
+        """Tono y velocidad pedidos (puede que aún se estén preparando)."""
+        tgt = self.transformer.target
+        if tgt is not None and self.player.tracks:
+            return float(tgt[1]), int(tgt[2])
+        return self.player.tempo, self.player.semitones
+
+    def set_tone(self, tempo: float, semitones: int, save: bool = True) -> str:
+        """Pide la canción cargada con otro tono y/o velocidad. Devuelve el texto para mostrar."""
+        tempo = transform.clamp_tempo(tempo)
+        semitones = transform.clamp_semitones(semitones)
+        if not self.player.tracks and not self._load_current():
+            return "Elige una canción primero"
+        if not transform.is_neutral(tempo, semitones) and not transform.available():
+            QMessageBox.warning(self, "Tono y velocidad",
+                                "Falta el componente de cambio de tono (pedalboard). Actualiza o reinstala la app.")
+            return "No disponible"
+        self.transformer.request(self._tone_song_key(), self.player.original_tracks,
+                                 self.player.samplerate, tempo, semitones)
+        if save and self.loaded_id is not None:
+            self.library.update(self.loaded_id, tempo=tempo, key_shift=semitones)
+        self._poll_tone()
+        return transform.describe(tempo, semitones)
+
+    def _apply_saved_tone(self, song) -> None:
+        tempo, semis = float(song.tempo or 1.0), int(song.key_shift or 0)
+        if not transform.is_neutral(tempo, semis) and transform.available():
+            self.set_tone(tempo, semis, save=False)
+        else:
+            self._sync_tone_bars()
+
+    def _poll_tone(self) -> None:
+        ready = self.transformer.take()
+        if ready is not None:
+            key, tempo, semis, tracks = ready
+            if key == self._tone_song_key():
+                self.player.set_variant(tracks, tempo, semis)
+                if self.karaoke is not None and self.karaoke.isVisible():
+                    self.karaoke.show_osd(transform.describe(tempo, semis))
+        if self.transformer.error:
+            err, self.transformer.error = self.transformer.error, ""
+            QMessageBox.warning(self, "No se pudo cambiar el tono", err)
+        self._sync_tone_bars()
+
+    def tone_status(self) -> str:
+        """«Preparando tono +2… 40 %» mientras se procesa; vacío si no."""
+        if not self.transformer.busy:
+            return ""
+        tempo, semis = self.tone_target()
+        return f"Preparando {transform.describe(tempo, semis).lower()}… {int(self.transformer.progress * 100)} %"
+
+    def _sync_tone_bars(self) -> None:
+        tempo, semis = self.tone_target()
+        status = self.tone_status()
+        bars = [self.mixer_box.tone] + ([self.karaoke.mixer.tone] if self.karaoke is not None else [])
+        for bar in bars:
+            bar.show_state(tempo, semis, status)
+
+    # ---- vídeo de la canción (fase 5) -------------------------------------------------
+    def _find_video(self, song) -> None:
+        """Canciones añadidas antes de la fase 5: buscar un vídeo con el mismo nombre junto al audio."""
+        if song.video_file or not song.source_path:
+            return
+        video = lib.find_side_video(Path(song.source_path))
+        if video is not None:
+            self.library.update(song.id, video_file=str(video))
+
+    def choose_video(self, song=None) -> None:
+        song = song or self.current_song
+        if song is None:
+            return
+        exts = " ".join(f"*{e}" for e in sorted(config.VIDEO_EXTENSIONS))
+        start = str(Path(song.source_path).parent) if song.source_path else ""
+        path, _ = QFileDialog.getOpenFileName(self, f"Vídeo para «{song.title}»", start,
+                                              f"Vídeos ({exts});;Todos los archivos (*)")
+        if not path:
+            return
+        self.library.update(song.id, video_file=str(Path(path).resolve()), video_offset=0.0)
+        self.refresh()
+
+    def remove_video(self, song=None) -> None:
+        song = song or self.current_song
+        if song is None or not song.video_file:
+            return
+        self.library.update(song.id, video_file="", video_offset=0.0)
+        self.refresh()
+
+    def set_video_offset(self, song_id: int, offset: float) -> None:
+        self.library.update(song_id, video_offset=round(float(offset), 2))
+        self.refresh()
+
+    def ask_video_offset(self, song=None) -> None:
+        song = song or self.current_song
+        if song is None:
+            return
+        value, ok = QInputDialog.getDouble(
+            self, "Sincronizar el vídeo",
+            "Segundos que se adelanta el vídeo (negativo para retrasarlo).\n"
+            "Si los labios van por detrás de la música, pon un número positivo.\n"
+            "En la pantalla de karaoke también puedes usar las teclas [ y ].",
+            float(song.video_offset or 0.0), -60.0, 60.0, 2)
+        if ok:
+            self.set_video_offset(song.id, value)
 
     # ---- modo karaoke y turnos ----------------------------------------------
     _singer_song: int | None = None
