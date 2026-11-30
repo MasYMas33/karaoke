@@ -69,6 +69,31 @@ class Settings:
     demucs_model: str = "htdemucs_ft"
     device: str = "auto"  # auto | cuda | cpu
     output_device: str = ""  # nombre "API :: dispositivo"; vacío = predeterminado
+    audio_api: str = ""      # API para filtrar dispositivos (ASIO, Windows WASAPI, MME…); vacío = todas
+    input_device: str = ""   # micrófono: "API :: dispositivo"; vacío = predeterminado
+    input_channel: int = 0   # canal de la entrada (tarjetas con varias entradas)
+    audio_blocksize: int = 0     # muestras por bloque; 0 = automático
+    audio_samplerate: int = 0    # 0 = la de cada canción; si no, se convierten las pistas al cargar
+    mic_enabled: bool = False
+    mic_monitor: bool = True     # oír el micro por la salida
+    mic_fx: dict = field(default_factory=dict)       # efectos actuales (ver mic_fx.FxParams)
+    mic_preset: str = "Natural"
+    mic_presets: dict = field(default_factory=dict)  # presets propios: nombre -> efectos
+    mic_offset_ms: int = 0       # ajuste del retardo del micro para la puntuación
+    pitch_guide: bool = True     # guía de tono en la pantalla de karaoke
+    scoring: bool = True         # puntuación al cantar
+    score_difficulty: str = "normal"
+    # Varios micrófonos: canales de la misma entrada (hasta 4)
+    mic_count: int = 1
+    mic_channels: list = field(default_factory=lambda: [0, 1, 2, 3])
+    mic_gains: list = field(default_factory=lambda: [1.0, 1.0, 1.0, 1.0])
+    mic_names: list = field(default_factory=lambda: ["", "", "", ""])  # vacío = quien tenga el turno / "Micro N"
+    # Dos salidas: sala (PA) y cascos (IEM)
+    pa_channel: int = 0          # primer canal de la sala (0 = 1-2)
+    iem_device: str = ""         # "" sin cascos; "__misma__" otros canales de la misma salida; o otra salida
+    iem_channel: int = 2         # primer canal de los cascos en la misma salida (2 = 3-4)
+    iem_volume: float = 1.0
+    routes: dict = field(default_factory=dict)  # pista o "mic" -> both | pa | iem
     stem_volumes: dict = field(default_factory=lambda: {"vocals": 0.15})
     master_volume: float = 1.0
     mix_presets: dict = field(default_factory=dict)  # mezclas propias: nombre -> {pista: volumen}

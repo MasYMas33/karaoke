@@ -54,3 +54,42 @@ def test_dialog_runs_process_and_reports(monkeypatch):
     assert not dlg2.succeeded
     assert dlg2.btn_start.text() == "Reintentar" and dlg2.btn_start.isEnabled()
     assert "ERROR: red" in dlg2.log.toPlainText()
+
+
+def test_roformer_input_converts_mp3_and_float(tmp_path):
+    """audio-separator copia el formato de la entrada al escribir FLAC: un MP3 o un WAV en coma
+    flotante hacían fallar la separación («Invalid combination of format, subtype and endian»)."""
+    import numpy as np
+    import soundfile as sf
+
+    from karaoke_app.separation import _roformer_input
+
+    sr = 44100
+    x = (np.random.default_rng(0).normal(0, 0.3, (sr, 2))).astype(np.float32)
+    x[100] = 1.4  # se pasa de 1 como puede pasar al decodificar un MP3
+    work = tmp_path / "work"
+    work.mkdir()
+
+    flac = tmp_path / "a.flac"
+    sf.write(str(flac), np.clip(x, -1, 1), sr, subtype="PCM_16")
+    assert _roformer_input(flac, work) == flac  # ya vale tal cual
+
+    fwav = tmp_path / "b.wav"
+    sf.write(str(fwav), x, sr, subtype="FLOAT")
+    out = _roformer_input(fwav, work)
+    assert out != fwav and sf.info(str(out)).subtype == "PCM_24"
+    data, _ = sf.read(str(out))
+    assert np.max(np.abs(data)) <= 1.0 and np.max(np.abs(data)) > 0.99  # bajada, no recortada
+    # Lo que hacía audio-separator con ese formato: FLAC no lo admite
+    try:
+        sf.write(str(tmp_path / "x.flac"), data, sr, subtype="FLOAT")
+        raise AssertionError("FLAC no debería admitir FLOAT")
+    except (ValueError, RuntimeError, sf.LibsndfileError):
+        pass
+    sf.write(str(tmp_path / "ok.flac"), data, sr, subtype=sf.info(str(out)).subtype)
+
+    if "MP3" in sf.available_formats():
+        mp3 = tmp_path / "c.mp3"
+        sf.write(str(mp3), np.clip(x, -1, 1), sr, format="MP3")
+        out = _roformer_input(mp3, work)
+        assert out.suffix == ".wav" and sf.info(str(out)).subtype == "PCM_24"

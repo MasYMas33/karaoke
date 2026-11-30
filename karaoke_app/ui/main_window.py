@@ -43,13 +43,16 @@ from ..engine_setup import EngineInstallDialog, engine_installed
 from ..jobs import SEPARATE, JobQueue
 from ..updater import UpdateChecker, UpdateDialog
 from .. import __version__
-from ..player import MultitrackPlayer, output_devices
+from ..mic_fx import FxParams
+from ..player import SAME_DEVICE, MultitrackPlayer, host_apis, input_devices, output_devices
+from ..singing import SingSession
 from ..separation import device_description
 from ..turns import TurnQueue
 from .folders import FolderScanner, FoldersDialog, QueuePanel
 from .karaoke_screen import KaraokeWindow
 from .mixer import MixerPanel, StemStrip  # noqa: F401  (StemStrip: compatibilidad)
 from .lyrics_ui import LyricsPanel
+from .mic_panel import MicPanel
 from .song_info import SongInfoPanel
 from .turns_panel import TurnsPanel
 
@@ -122,12 +125,62 @@ class SettingsDialog(QDialog):
             return form
 
         audio = group("Audio")
+        self.api = QComboBox()
+        self.api.addItem("Todas", "")
+        for name in host_apis():
+            label = {"ASIO": "ASIO (menor latencia, recomendado si tu tarjeta lo tiene)",
+                     "Windows WASAPI": "WASAPI (Windows, baja latencia)"}.get(name, name)
+            self.api.addItem(label, name)
+        idx = self.api.findData(settings.audio_api)
+        if idx < 0 and settings.audio_api:
+            self.api.addItem(settings.audio_api, settings.audio_api)
+            idx = self.api.count() - 1
+        self.api.setCurrentIndex(max(0, idx))
+        self.api.currentIndexChanged.connect(self._fill_devices)
+        audio.addRow("Sistema de audio", self.api)
         self.output = QComboBox()
-        self.output.addItem("Predeterminada de Windows", "")
-        for dev in output_devices():
-            self.output.addItem(dev.label, dev.label)
-        self.output.setCurrentIndex(max(0, self.output.findData(settings.output_device)))
-        audio.addRow("Salida de audio", self.output)
+        self.pa_pair = QComboBox()
+        self.pa_pair.setToolTip("Canales de la tarjeta donde están los altavoces de la sala")
+        out_row = QHBoxLayout()
+        out_row.addWidget(self.output, 1)
+        out_row.addWidget(QLabel("Canales"))
+        out_row.addWidget(self.pa_pair)
+        audio.addRow("Sala (altavoces)", out_row)
+        self.iem = QComboBox()
+        self.iem.setToolTip("Una segunda mezcla para los cascos o el monitor de quien canta.\n"
+                            "En el mezclador eliges qué pistas van a la sala, a los cascos o a las dos\n"
+                            "(por ejemplo, la voz guía solo en los cascos).")
+        self.iem_pair = QComboBox()
+        self.iem_pair.setToolTip("Canales de la misma tarjeta donde van los cascos")
+        iem_row = QHBoxLayout()
+        iem_row.addWidget(self.iem, 1)
+        iem_row.addWidget(QLabel("Canales"))
+        iem_row.addWidget(self.iem_pair)
+        audio.addRow("Cascos (IEM)", iem_row)
+        for combo, value in ((self.pa_pair, settings.pa_channel), (self.iem_pair, settings.iem_channel)):
+            for c in range(0, 16, 2):
+                combo.addItem(f"{c + 1}-{c + 2}", c)
+            combo.setCurrentIndex(max(0, combo.findData(value)))
+        self.iem.currentIndexChanged.connect(self._iem_changed)
+        self.input = QComboBox()
+        audio.addRow("Entrada (micrófono)", self.input)
+        self.blocksize = QComboBox()
+        self.blocksize.addItem("Automático", 0)
+        for n in (64, 128, 256, 512, 1024, 2048):
+            self.blocksize.addItem(f"{n} muestras", n)
+        self.blocksize.setCurrentIndex(max(0, self.blocksize.findData(settings.audio_blocksize)))
+        self.blocksize.setToolTip("Más pequeño: menos retraso al oírte, pero más carga y riesgo de cortes.\n"
+                                  "Con ASIO, 128 o 256 suele ir bien.")
+        audio.addRow("Tamaño de búfer", self.blocksize)
+        self.rate = QComboBox()
+        self.rate.addItem("La de cada canción", 0)
+        for r in (44100, 48000, 96000):
+            self.rate.addItem(f"{r} Hz", r)
+        self.rate.setCurrentIndex(max(0, self.rate.findData(settings.audio_samplerate)))
+        self.rate.setToolTip("Fíjala si tu tarjeta (sobre todo con ASIO) trabaja a una frecuencia concreta:\n"
+                             "las pistas se convierten al cargarlas.")
+        audio.addRow("Frecuencia", self.rate)
+        self._fill_devices()
 
         sep = group("Separación de pistas")
         self.mode = QComboBox()
@@ -186,8 +239,45 @@ class SettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def _iem_changed(self) -> None:
+        self.iem_pair.setEnabled(self.iem.currentData() == SAME_DEVICE)
+
+    def _fill_devices(self) -> None:
+        api = self.api.currentData() or ""
+        keep = self.iem.currentData() if self.iem.count() else self.settings.iem_device
+        self.iem.blockSignals(True)
+        self.iem.clear()
+        self.iem.addItem("Sin cascos", "")
+        self.iem.addItem("La misma tarjeta que la sala, otros canales", SAME_DEVICE)
+        for dev in output_devices(api):
+            self.iem.addItem(dev.label, dev.label)
+        idx = self.iem.findData(keep)
+        if idx < 0 and keep:
+            self.iem.addItem(keep, keep)
+            idx = self.iem.count() - 1
+        self.iem.setCurrentIndex(max(0, idx))
+        self.iem.blockSignals(False)
+        self._iem_changed()
+        for combo, devices, current in ((self.output, output_devices(api), self.settings.output_device),
+                                        (self.input, input_devices(api), self.settings.input_device)):
+            keep = combo.currentData() if combo.count() else current
+            combo.clear()
+            combo.addItem("Predeterminada de Windows", "")
+            for dev in devices:
+                combo.addItem(dev.label, dev.label)
+            combo.setCurrentIndex(max(0, combo.findData(keep)))
+
     def apply(self) -> None:
+        self.settings.audio_api = self.api.currentData() or ""
         self.settings.output_device = self.output.currentData()
+        if self.input.currentData() != self.settings.input_device:
+            self.settings.input_channel = 0
+        self.settings.input_device = self.input.currentData()
+        self.settings.audio_blocksize = int(self.blocksize.currentData() or 0)
+        self.settings.audio_samplerate = int(self.rate.currentData() or 0)
+        self.settings.pa_channel = int(self.pa_pair.currentData() or 0)
+        self.settings.iem_device = self.iem.currentData() or ""
+        self.settings.iem_channel = int(self.iem_pair.currentData() or 0)
         self.settings.separation_mode = self.mode.currentData()
         self.settings.demucs_model = self.model.currentData()
         self.settings.device = self.device.currentData()
@@ -210,6 +300,24 @@ class MainWindow(QMainWindow):
         self.player = MultitrackPlayer()
         self.player.device_label = settings.output_device
         self.player.set_master(settings.master_volume)
+        p = self.player
+        p.input_label = settings.input_device
+        p.input_channel = settings.input_channel
+        p.blocksize = settings.audio_blocksize
+        p.forced_rate = settings.audio_samplerate
+        p.mic_monitor = settings.mic_monitor
+        p.mic_offset = settings.mic_offset_ms / 1000.0
+        p.set_mic_params(FxParams.from_dict(settings.mic_fx))
+        count = max(1, min(4, int(settings.mic_count or 1)))
+        chans = list(settings.mic_channels or [0, 1, 2, 3])
+        chans[0] = settings.input_channel
+        p.set_mics(chans[:count], list(settings.mic_gains or [])[:count])
+        p.pa_channel = settings.pa_channel
+        p.iem_label = settings.iem_device
+        p.iem_channel = settings.iem_channel
+        p.iem_volume = settings.iem_volume
+        p.routes = dict(settings.routes or {})
+        self.singing = SingSession(self.player, settings)
         self.current_song: lib.Song | None = None  # la elegida en la biblioteca
         self.loaded_id: int | None = None          # la que está cargada en el reproductor
         self.lyrics_version = 0                    # sube cada vez que cambia una letra
@@ -247,6 +355,8 @@ class MainWindow(QMainWindow):
         self.timer.start()
 
         self.refresh()
+        if self.settings.mic_enabled:
+            QTimer.singleShot(300, lambda: self.set_mic_enabled(True))
         if self.settings.music_folders:
             QTimer.singleShot(500, self.scan_music_folders)
 
@@ -331,6 +441,14 @@ class MainWindow(QMainWindow):
             self.nav_group.addButton(b, i)
             v.addWidget(b)
         self.nav_group.idClicked.connect(self.show_page)
+
+        v.addSpacing(18)
+        section = QLabel("CANTAR")
+        section.setObjectName("sectionLabel")
+        v.addWidget(section)
+        self.nav_mic = self._nav_button("Micrófono", "Micrófono con efectos, guía de tono y puntuación")
+        self.nav_group.addButton(self.nav_mic, 3)
+        v.addWidget(self.nav_mic)
 
         v.addSpacing(18)
         section = QLabel("AÑADIR MÚSICA")
@@ -585,6 +703,10 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.pages.addWidget(self._build_library_page())
         self.pages.addWidget(self._build_song_page())
+        self.mic_panel = MicPanel(self.player, self.settings)
+        self.mic_panel.mic_toggled.connect(self.set_mic_enabled)
+        self.mic_panel.settings_requested.connect(self.open_settings)
+        self.pages.addWidget(self.mic_panel)
         main.addWidget(self.pages, 1)
 
         queue_box = QFrame()
@@ -646,7 +768,7 @@ class MainWindow(QMainWindow):
         self._update_detail()
 
     # Páginas del menú lateral: las dos partes de la biblioteca y la canción elegida
-    PAGE_TODO, PAGE_READY, PAGE_SONG = 0, 1, 2
+    PAGE_TODO, PAGE_READY, PAGE_SONG, PAGE_MIC = 0, 1, 2, 3
     FILTERS = {
         "todo": (("", "Todas"), ("pending", "Sin empezar"), ("queued", "En cola"), ("error", "Con errores")),
         "ready": (("", "Todas"), ("synced", "Con letra sincronizada"), ("nolyrics", "Sin letra")),
@@ -655,6 +777,9 @@ class MainWindow(QMainWindow):
     def show_page(self, index: int) -> None:
         if index == self.PAGE_SONG:
             self.pages.setCurrentIndex(1)
+        elif index == self.PAGE_MIC:
+            self.pages.setCurrentIndex(2)
+            self.mic_panel.sync_state()
         else:
             self.pages.setCurrentIndex(0)
             self.set_library_view("ready" if index == self.PAGE_READY else "todo")
@@ -1062,11 +1187,17 @@ class MainWindow(QMainWindow):
         if result == 2:
             self.offer_engine_install()
         elif result:
-            old_device = self.settings.output_device
+            s = self.settings
+            def audio_key():
+                return (s.output_device, s.input_device, s.audio_blocksize, s.audio_samplerate,
+                        s.pa_channel, s.iem_device, s.iem_channel)
+            old = audio_key()
             dlg.apply()
             self._update_engine_status()
-            if self.settings.output_device != old_device:
+            if audio_key() != old:
                 self._device_changed()
+            self.mixer_box.sync_routes()
+            self.mic_panel.refresh_devices()
 
     # ---- actualizaciones --------------------------------------------------
     def check_updates(self, manual: bool = False) -> None:
@@ -1258,11 +1389,40 @@ class MainWindow(QMainWindow):
         self.time_label.setText(f"{fmt_time(seconds)} / {fmt_time(self.player.duration)}")
 
     def _device_changed(self) -> None:
-        label = self.settings.output_device
+        s = self.settings
+        rate_changed = s.audio_samplerate != self.player.forced_rate
+        p = self.player
+        p.pa_channel, p.iem_label, p.iem_channel = s.pa_channel, s.iem_device, s.iem_channel
         try:
-            self.player.set_device(label)
+            self.player.configure(output=s.output_device, input_label=s.input_device,
+                                  input_channel=s.input_channel, blocksize=s.audio_blocksize,
+                                  forced_rate=s.audio_samplerate)
         except Exception as exc:
             QMessageBox.warning(self, "No se pudo abrir la salida de audio", str(exc))
+        if rate_changed and self.player.tracks:  # volver a cargar las pistas a la nueva frecuencia
+            pos, sid = self.player.time, self.loaded_id
+            self._unload()
+            if self.current_song is not None and self.current_song.id == sid and self._load_current():
+                self.player.seek(pos)
+        self.mic_panel.sync_state()
+
+    # ---- micrófono -------------------------------------------------------------
+    def set_mic_enabled(self, on: bool) -> bool:
+        try:
+            self.player.set_mic_enabled(on)
+        except Exception as exc:
+            self.player.mic_error = str(exc)
+        self.settings.mic_enabled = self.player.mic_enabled
+        self.settings.save()
+        self.mic_panel.sync_state()
+        return self.player.mic_enabled
+
+    def cycle_mic_preset(self) -> str:
+        names = self.mic_panel.preset_names()
+        cur = self.settings.mic_preset
+        name = names[(names.index(cur) + 1) % len(names)] if cur in names else names[0]
+        self.mic_panel.choose_preset(name)
+        return name
 
     def _save_volumes(self) -> None:
         if self.player.tracks and "original" not in self.player.tracks:
@@ -1272,6 +1432,11 @@ class MainWindow(QMainWindow):
         self.settings.save()
 
     def _tick(self) -> None:
+        self.singing.set_song(self.loaded_song(), self.now_singer)
+        self.singing.update()
+        if self.pages.currentWidget() is self.mic_panel:
+            self.mic_panel.set_song_key(self.singing.song_key)
+            self.mic_panel.tick()
         if self.player.length:
             if not self.pos_slider.isSliderDown():
                 self.pos_slider.setValue(int(self.player.position / self.player.length * 1000))
@@ -1478,6 +1643,7 @@ class MainWindow(QMainWindow):
         self.import_files([p for p in paths if not p.is_dir()])
 
     def closeEvent(self, event):
+        self.timer.stop()
         if self.karaoke is not None:
             self.karaoke.close()
         self.player.stop()

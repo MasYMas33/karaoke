@@ -82,6 +82,33 @@ class _ProgressIter:
 _separator_cache: dict[str, object] = {}
 
 
+# Formatos de muestra que audio-separator puede copiar al escribir sus pistas en FLAC
+_FLAC_SUBTYPES = {"PCM_S8", "PCM_16", "PCM_24"}
+
+
+def _roformer_input(audio_path: Path, work: Path) -> Path:
+    """Archivo que se le pasa a audio-separator.
+
+    audio-separator escribe sus pistas en FLAC con el mismo formato de muestra que la entrada.
+    Con un MP3 (MPEG_LAYER_III), un WAV en coma flotante o similares eso es imposible y falla
+    con «Invalid combination of format, subtype and endian». En esos casos le damos una copia
+    en WAV de 24 bits.
+    """
+    try:
+        subtype = sf.info(str(audio_path)).subtype
+    except Exception:  # noqa: BLE001 - si no se puede leer, que lo intente con la copia
+        subtype = ""
+    if subtype in _FLAC_SUBTYPES:
+        return audio_path
+    data, sr = load_audio(audio_path)
+    copy = work / "entrada.wav"
+    peak = float(np.max(np.abs(data))) if data.size else 0.0
+    if peak > 1.0:  # un MP3 decodificado puede pasarse de 1: bajar en vez de recortar
+        data = data / peak
+    sf.write(str(copy), data, sr, subtype="PCM_24")
+    return copy
+
+
 def _run_roformer(audio_path: Path, model_file: str, on_step, check_cancel) -> tuple[np.ndarray, np.ndarray, int]:
     """Separa voz e instrumental con un modelo RoFormer (audio-separator). Devuelve (voz, resto, sr)."""
     import shutil
@@ -122,7 +149,7 @@ def _run_roformer(audio_path: Path, model_file: str, on_step, check_cancel) -> t
         original = mdxc.tqdm
         mdxc.tqdm = fake_tqdm
         try:
-            outputs = sep.separate(str(audio_path))
+            outputs = sep.separate(str(_roformer_input(audio_path, work)))
         finally:
             mdxc.tqdm = original
 
