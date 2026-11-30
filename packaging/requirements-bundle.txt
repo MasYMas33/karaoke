@@ -28,3 +28,5 @@ requests
 onnxruntime
 # Letra: Whisper y wav2vec2 (los modelos se descargan desde la app la primera vez)
 transformers>=4.56
+# Modo fiesta: código QR (sin dependencias)
+segno>=1.6

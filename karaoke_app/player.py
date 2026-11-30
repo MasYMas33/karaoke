@@ -172,6 +172,14 @@ class MultitrackPlayer:
         self.duplex = False          # entrada y salida en el mismo stream (lo normal con ASIO)
         self._in_stream = None       # entrada aparte cuando no se puede abrir en el mismo stream
         self._mic_fifo: collections.deque = collections.deque(maxlen=64)
+        # Música entre turnos (0.12): suena cuando no hay canción, con fundido de entrada y salida
+        self.bgm: np.ndarray | None = None
+        self.bgm_pos = 0
+        self.bgm_rate = 0
+        self.bgm_gain = 0.0          # volumen actual (sube o baja poco a poco hacia bgm_target)
+        self.bgm_target = 0.0
+        self.bgm_fade = 2.5          # segundos que tarda el fundido completo
+        self.bgm_done = False        # se acabó el tema: toca cargar otro
 
     # ---- tiempo que se oye -------------------------------------------------
     @property
@@ -470,7 +478,7 @@ class MultitrackPlayer:
         self.playing = False
         self.levels = {}
         self.master_level = 0.0
-        if self._stream is not None and not self.mic_enabled:
+        if self._stream is not None and not self.mic_enabled and self.bgm is None:
             self._stream.stop()
 
     def toggle(self) -> None:
@@ -480,6 +488,74 @@ class MultitrackPlayer:
         self.playing = False
         self._close_stream()
         self.position = 0
+
+    # ---- música entre turnos --------------------------------------------------
+    @property
+    def bgm_active(self) -> bool:
+        return self.bgm is not None
+
+    def start_bgm(self, data: np.ndarray, rate: int, volume: float) -> bool:
+        """Empieza un tema de fondo desde silencio (fundido de entrada hasta `volume`)."""
+        if sd is None or data is None or not len(data):
+            return False
+        if self._stream is None:
+            self._open_stream()
+        out_rate = int(self._stream.samplerate)
+        data = to_stereo(np.asarray(data, np.float32))
+        if int(rate) != out_rate:
+            data = resample(data, int(rate), out_rate)
+        with self._lock:
+            self.bgm = np.ascontiguousarray(data, np.float32)
+            self.bgm_pos = 0
+            self.bgm_rate = out_rate
+            self.bgm_gain = 0.0
+            self.bgm_target = max(0.0, float(volume))
+            self.bgm_done = False
+        if not self._stream.active:
+            if not self._stream.stopped:
+                self._stream.stop()  # quedó inactivo al acabar la canción
+            self._stream.start()
+        return True
+
+    def fade_bgm(self, volume: float) -> None:
+        """Cambia el volumen de la música de fondo con fundido (0 = se apaga y se suelta)."""
+        self.bgm_target = max(0.0, float(volume))
+
+    def stop_bgm(self) -> None:
+        with self._lock:
+            self.bgm = None
+            self.bgm_gain = self.bgm_target = 0.0
+
+    def _mix_bgm(self, pa: np.ndarray, iem: np.ndarray | None, frames: int) -> None:
+        data = self.bgm
+        if data is None:
+            return
+        if self.bgm_rate != int(self.samplerate):  # el audio se abrió con otra frecuencia
+            self.bgm = None
+            return
+        if self.playing:  # empieza una canción: la música de fondo se va
+            self.bgm_target = 0.0
+        n = min(frames, len(data) - self.bgm_pos)
+        if n <= 0:
+            self.bgm_done = True
+            return
+        g0, target = self.bgm_gain, self.bgm_target
+        step = n / max(1.0, self.bgm_fade * self.samplerate)
+        g1 = min(target, g0 + step) if target > g0 else max(target, g0 - step)
+        # Fundido de salida en los últimos segundos del tema
+        left = (len(data) - self.bgm_pos) / max(1.0, self.bgm_fade * self.samplerate)
+        tail0, tail1 = min(1.0, left), min(1.0, max(0.0, left - step))
+        ramp = np.linspace(g0 * tail0, g1 * tail1, n, endpoint=False, dtype=np.float32)
+        chunk = data[self.bgm_pos:self.bgm_pos + n] * ramp[:, None] * self.master
+        pa[:n] += chunk
+        if iem is not None:
+            iem[:n] += chunk * self.iem_volume
+        self.bgm_pos += n
+        self.bgm_gain = g1
+        if self.bgm_pos >= len(data):
+            self.bgm_done = True
+        if g1 <= 0.0 and target <= 0.0:
+            self.bgm = None  # apagada del todo: se suelta la memoria
 
     def _open_stream(self) -> None:
         """Abre la salida (sala y, si hay, cascos) y, con el micro activado, la entrada.
@@ -629,6 +705,10 @@ class MultitrackPlayer:
             iem = np.zeros((frames, 2), np.float32) if self.iem_active else None
             self.levels = {}
             self.master_level = 0.0
+        if self.bgm is not None:
+            self._mix_bgm(pa, iem, frames)
+            if not self.playing:
+                self.master_level = float(np.abs(pa).max()) if len(pa) else 0.0
         if self.mic_enabled and mic_in is not None and len(mic_in):
             r = self.route("mic")
             cols = mic_in.shape[1] if mic_in.ndim == 2 else 1
@@ -699,7 +779,7 @@ class MultitrackPlayer:
             mic = self._take(self._mic_fifo, frames) if (self.mic_enabled and self._in_stream is not None) else None
             pa, iem = self._render(frames, mic)
             self._write(outdata, pa, iem)
-            if not self.playing and not self.mic_enabled:
+            if not self.playing and not self.mic_enabled and self.bgm is None:
                 raise sd.CallbackStop()
 
     def _iem_callback(self, outdata, frames, _time, _status):

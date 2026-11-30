@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+import secrets
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import config
@@ -14,6 +15,8 @@ TURNS_FILE = "turnos.json"
 class Turn:
     song_id: int
     singer: str = ""
+    uid: str = field(default_factory=lambda: secrets.token_hex(4))  # para quitarlo desde el móvil
+    guest: str = ""  # móvil que lo apuntó (modo fiesta); vacío si se apuntó en la app
 
 
 class TurnQueue:
@@ -31,8 +34,9 @@ class TurnQueue:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
-        self.turns = [Turn(int(t["song_id"]), str(t.get("singer", ""))) for t in data.get("turns", [])
-                      if isinstance(t, dict) and "song_id" in t]
+        self.turns = [Turn(int(t["song_id"]), str(t.get("singer", "")),
+                           str(t.get("uid") or secrets.token_hex(4)), str(t.get("guest", "")))
+                      for t in data.get("turns", []) if isinstance(t, dict) and "song_id" in t]
         self.singers = [str(s) for s in data.get("singers", [])][:30]
 
     def save(self) -> None:
@@ -46,9 +50,9 @@ class TurnQueue:
             pass
 
     # ---- cambios ---------------------------------------------------------
-    def add(self, song_id: int, singer: str = "", first: bool = False) -> Turn:
+    def add(self, song_id: int, singer: str = "", first: bool = False, guest: str = "") -> Turn:
         singer = singer.strip()
-        turn = Turn(int(song_id), singer)
+        turn = Turn(int(song_id), singer, guest=guest)
         if first:
             self.turns.insert(0, turn)
         else:
@@ -63,6 +67,15 @@ class TurnQueue:
         if 0 <= index < len(self.turns):
             del self.turns[index]
             self.save()
+
+    def remove_uid(self, uid: str, guest: str | None = None) -> bool:
+        """Quita un turno por su identificador (si se da `guest`, solo si lo apuntó ese móvil)."""
+        for i, t in enumerate(self.turns):
+            if t.uid == uid and (guest is None or t.guest == guest):
+                del self.turns[i]
+                self.save()
+                return True
+        return False
 
     def move(self, index: int, to: int) -> None:
         if not (0 <= index < len(self.turns)):

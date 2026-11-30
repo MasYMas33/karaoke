@@ -14,6 +14,8 @@ completa, mientras la ventana principal sigue en el portátil. Se maneja con el 
     Ctrl 0   tono y velocidad originales
     V        vídeo sí / no           B      otro vídeo de fondo
     [ / ]    retrasar / adelantar el vídeo de la canción
+    Q        código QR del modo fiesta durante la canción
+    Ctrl B   música entre turnos sí / no (Mayús B: siguiente tema)
     F11 / F  pantalla completa       P      llevar a la otra pantalla
     Ctrl + / Ctrl −  tamaño de la letra       Esc  salir de pantalla completa / cerrar
 """
@@ -63,6 +65,8 @@ SHADOW = QColor(0, 0, 0, 170)
 NEXT_TURN_DELAY = 10.0  # segundos entre una canción y el siguiente turno
 HINTS = ("Espacio pausa · Re Pág/Av Pág micro · ↑/↓ música · G voz guía · ←/→ 5 s · M mezclador · "
          "N siguiente turno · T guía de tono · Ctrl+↑/↓ tono · F11 pantalla completa · clic derecho: todo")
+QR_DARK = QColor(20, 18, 28)
+QR_CARD = QColor(255, 255, 255)
 VOLUME_OSD_S = 2.0   # lo que se ve el indicador grande de volumen
 HIT = QColor(110, 235, 150)          # tono acertado (micro 1)
 MIC_COLORS = [HIT, QColor(90, 200, 255), QColor(255, 175, 80), QColor(200, 150, 255)]  # un color por micro
@@ -129,11 +133,18 @@ class KaraokeCanvas(QWidget):
         self.volume_until = 0.0
         self.volume_focus = "mic"  # cuál se acaba de tocar (se resalta)
         self.mic_meter = MeterState()
+        # Modo fiesta (0.12): código QR para apuntarse desde el móvil y música entre turnos
+        self.party_qr: list[list[bool]] | None = None  # módulos del QR (None: modo fiesta apagado)
+        self.party_url = ""
+        self.qr_in_song = False    # QR pequeño también mientras se canta (tecla Q)
+        self.bgm_title = ""        # tema que suena entre turnos
 
     # ---- utilidades de dibujo ---------------------------------------------
     def _text(self, p: QPainter, rect: QRectF, text: str, font: QFont, color: QColor,
               align=Qt.AlignCenter, shadow: bool = True) -> None:
         p.setFont(font)
+        if "\n" not in text and rect.width() > 0:  # que no se salga del hueco (p. ej. junto al QR)
+            text = QFontMetricsF(font).elidedText(text, Qt.ElideRight, rect.width())
         if shadow:
             off = max(1.5, font.pixelSize() / 22)
             p.setPen(SHADOW)
@@ -215,12 +226,14 @@ class KaraokeCanvas(QWidget):
         w, h = float(self.width()), float(self.height())
 
         if not self.has_song:
-            self._paint_idle(p, w, h)
+            self._paint_idle(p, self._paint_qr_side(p, w, h), h)
+            self._paint_bgm(p, w, h)
         else:
             self._paint_header(p, w, h)
             st = self.state
             if self.finished:
-                self._paint_finished(p, w, h)
+                self._paint_finished(p, self._paint_qr_side(p, w, h), h)
+                self._paint_bgm(p, w, h)
             elif st is None or st.phase == NO_LYRICS:
                 self._paint_message(p, w, h, "Canción sin letra", "Disfruta de la música")
             elif st.phase == UNSYNCED:
@@ -238,6 +251,8 @@ class KaraokeCanvas(QWidget):
                 self._paint_lines(p, w, h, st)
             if not self.finished:
                 self._paint_score(p, w, h)
+                if self.qr_in_song and self.party_qr is not None:
+                    self._paint_qr_corner(p, w, h)
             self._paint_next_badge(p, w, h)
             if self.paused and not self.finished and time.monotonic() >= self.volume_until:
                 self._pill(p, QPointF(w / 2, h * 0.2), "En pausa · pulsa Espacio", _font(h * 0.03),
@@ -493,11 +508,81 @@ class KaraokeCanvas(QWidget):
             self._pill(p, QPointF(w - pad - tw / 2 - h * 0.02, h * 0.03 + fm.height() * 1.55),
                        f"Canta: {self.singer}", f, QColor(200, 70, 160, 200), TEXT)
 
+    # ---- modo fiesta: código QR ----------------------------------------------------
+    def _paint_qr(self, p: QPainter, rect: QRectF) -> None:
+        """Dibuja el QR (cuadrado) en `rect`, módulo a módulo, sobre blanco."""
+        m = self.party_qr
+        if not m:
+            return
+        n = len(m)
+        cell = min(rect.width(), rect.height()) / n
+        p.setPen(Qt.NoPen)
+        p.setBrush(QR_CARD)
+        p.drawRect(QRectF(rect.x(), rect.y(), cell * n, cell * n))
+        p.setBrush(QR_DARK)
+        for r, row in enumerate(m):
+            for c, dark in enumerate(row):
+                if dark:  # un poco más grande para que no queden rayas entre módulos
+                    p.drawRect(QRectF(rect.x() + c * cell, rect.y() + r * cell, cell + 0.6, cell + 0.6))
+
+    def _paint_qr_side(self, p: QPainter, w: float, h: float) -> float:
+        """Tarjeta con el QR a la derecha. Devuelve el ancho que queda para el resto."""
+        if self.party_qr is None:
+            return w
+        pad = w * 0.03
+        size = min(h * 0.42, w * 0.26)
+        cap_f, url_f = _font(h * 0.03), _font(h * 0.022, False)
+        cap_h = QFontMetricsF(cap_f).height() * 1.3
+        url_h = QFontMetricsF(url_f).height() * 1.5
+        card_w = size + h * 0.04
+        card = QRectF(w - pad - card_w, (h - (size + cap_h + url_h + h * 0.04)) / 2, card_w,
+                      size + cap_h + url_h + h * 0.04)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QR_CARD)
+        p.drawRoundedRect(card, h * 0.02, h * 0.02)
+        p.setFont(cap_f)
+        p.setPen(QR_DARK)
+        p.drawText(QRectF(card.x(), card.y() + h * 0.012, card.width(), cap_h), Qt.AlignCenter, "Apúntate a cantar")
+        self._paint_qr(p, QRectF(card.x() + h * 0.02, card.y() + h * 0.012 + cap_h, size, size))
+        p.setFont(url_f)
+        p.setPen(QColor(90, 80, 110))
+        url = QFontMetricsF(url_f).elidedText(self.party_url.removeprefix("http://").rstrip("/"),
+                                               Qt.ElideMiddle, card.width() - h * 0.02)
+        p.drawText(QRectF(card.x(), card.y() + h * 0.012 + cap_h + size, card.width(), url_h), Qt.AlignCenter, url)
+        return card.x() - pad
+
+    def _paint_qr_corner(self, p: QPainter, w: float, h: float) -> None:
+        """QR pequeño mientras se canta (arriba a la izquierda, bajo el título)."""
+        size = h * 0.15
+        x, y = w * 0.025, h * 0.13
+        p.setPen(Qt.NoPen)
+        p.setBrush(QR_CARD)
+        p.drawRoundedRect(QRectF(x - h * 0.008, y - h * 0.008, size + h * 0.016, size + h * 0.016), h * 0.01, h * 0.01)
+        self._paint_qr(p, QRectF(x, y, size, size))
+
+    def _paint_bgm(self, p: QPainter, w: float, h: float) -> None:
+        if self.bgm_title:
+            self._text(p, QRectF(w * 0.1, h * 0.92, w * 0.8, h * 0.04), f"♪  {self.bgm_title}",
+                       _font(h * 0.022, False), MUTED)
+
     def _paint_idle(self, p: QPainter, w: float, h: float) -> None:
-        self._text(p, QRectF(0, h * 0.18, w, h * 0.12), "Karaoke IA", _font(h * 0.09), ACCENT)
-        self._text(p, QRectF(0, h * 0.31, w, h * 0.06), "Elige una canción y pulsa «Cantar»",
-                   _font(h * 0.035, False), MUTED)
-        if self.upcoming:
+        self._text(p, QRectF(0, h * 0.14, w, h * 0.12), "Karaoke IA", _font(h * 0.09), ACCENT)
+        sub = ("Escanea el código con el móvil y apúntate a cantar" if self.party_qr is not None
+               else "Elige una canción y pulsa «Cantar»")
+        self._text(p, QRectF(0, h * 0.27, w, h * 0.06), sub, _font(h * 0.035, False), MUTED)
+        if self.upcoming and self.party_qr is not None:
+            singer, song = self.upcoming[0]
+            self._text(p, QRectF(0, h * 0.38, w, h * 0.05), "Siguiente", _font(h * 0.032, False), MUTED)
+            self._text(p, QRectF(0, h * 0.43, w, h * 0.1), singer or song, _font(h * 0.075), ACCENT)
+            if singer:
+                self._text(p, QRectF(0, h * 0.53, w, h * 0.06), song, _font(h * 0.04), TEXT)
+            f = _font(h * 0.027, False)
+            for i, (who, title) in enumerate(self.upcoming[1:4]):
+                line = f"{i + 2}.  {who + ' · ' if who else ''}{title}"
+                self._text(p, QRectF(0, h * (0.63 + i * 0.05), w, h * 0.045), line, f, MUTED)
+            self._text(p, QRectF(0, h * 0.84, w, h * 0.05), "Pulsa N para empezar",
+                       _font(h * 0.028, False), TEXT)
+        elif self.upcoming:
             self._text(p, QRectF(0, h * 0.45, w, h * 0.05), "Próximos turnos", _font(h * 0.032), TEXT)
             f = _font(h * 0.03, False)
             for i, (singer, song) in enumerate(self.upcoming[:5]):
@@ -627,12 +712,13 @@ class KaraokeCanvas(QWidget):
             if not self.next_turn:
                 y = self._paint_result(p, w, h, h * 0.27)
                 self._text(p, QRectF(0, y + h * 0.04, w, h * 0.05),
-                           "Añade canciones a los turnos para seguir cantando", _font(h * 0.03, False), MUTED)
+                           "Escanea el código y apúntate para seguir cantando" if self.party_qr is not None
+                           else "Añade canciones a los turnos para seguir cantando", _font(h * 0.03, False), MUTED)
                 return
             self._paint_result(p, w, h, h * 0.13)
             if self.next_turn:
                 singer, song = self.next_turn
-                self._text(p, QRectF(0, h * 0.45, w, h * 0.05), "Siguiente turno", _font(h * 0.03, False), MUTED)
+                self._text(p, QRectF(0, h * 0.45, w, h * 0.05), "Siguiente", _font(h * 0.03, False), MUTED)
                 self._text(p, QRectF(0, h * 0.5, w, h * 0.09), singer or "Siguiente canción", _font(h * 0.07), ACCENT)
                 self._text(p, QRectF(0, h * 0.6, w, h * 0.06), song, _font(h * 0.04), TEXT)
                 if self.next_in is not None:
@@ -644,7 +730,7 @@ class KaraokeCanvas(QWidget):
             return
         if self.next_turn:
             singer, song = self.next_turn
-            self._text(p, QRectF(0, h * 0.28, w, h * 0.06), "Siguiente turno", _font(h * 0.036, False), MUTED)
+            self._text(p, QRectF(0, h * 0.28, w, h * 0.06), "Siguiente", _font(h * 0.036, False), MUTED)
             self._text(p, QRectF(0, h * 0.36, w, h * 0.12), singer or "Siguiente canción", _font(h * 0.09), ACCENT)
             self._text(p, QRectF(0, h * 0.49, w, h * 0.07), song, _font(h * 0.045), TEXT)
             if self.next_in is not None:
@@ -658,7 +744,9 @@ class KaraokeCanvas(QWidget):
                            _font(h * 0.028, False), MUTED)
         else:
             self._text(p, QRectF(0, h * 0.38, w, h * 0.1), "¡Bravo!", _font(h * 0.09), ACCENT)
-            self._text(p, QRectF(0, h * 0.5, w, h * 0.06), "Añade canciones a los turnos para seguir cantando",
+            self._text(p, QRectF(0, h * 0.5, w, h * 0.06),
+                       "Escanea el código y apúntate para seguir cantando" if self.party_qr is not None
+                       else "Añade canciones a los turnos para seguir cantando",
                        _font(h * 0.032, False), MUTED)
 
 
@@ -832,6 +920,10 @@ class KaraokeWindow(QWidget):
             level = max((m.chain.level for m in player.mics if m.chain is not None), default=0.0)
             c.mic_meter.update(level, ch.raw_level, ch.gate_open)
         c.show_guide = bool(host.settings.pitch_guide)
+        party = getattr(host, "party_qr", None)
+        c.party_qr, c.party_url = (party() if callable(party) else (None, ""))
+        bgm = getattr(host, "bgm", None)
+        c.bgm_title = bgm.title if bgm is not None and host.player.bgm is not None else ""
         # Al acabar la canción: cuenta atrás y siguiente turno
         if c.finished and nxt is not None:
             if self._next_deadline is None:
@@ -895,6 +987,9 @@ class KaraokeWindow(QWidget):
             ("Siguiente efecto del micrófono", "E", self.next_effect),
             ("Guía de tono sí / no", "T", self.toggle_pitch_guide),
             ("Siguiente turno", "N", self.next_turn),
+            ("Código QR durante la canción", "Q", self.toggle_qr),
+            ("Música entre turnos sí / no", "Ctrl+B", self.toggle_bgm),
+            ("Siguiente tema de la música entre turnos", "Mayús+B", self.skip_bgm),
             ("Volver al principio", "Inicio", lambda: h.seek_to(0)),
             None,
             ("Subir medio tono", "Ctrl+↑", lambda: self.change_tone(0, +1)),
@@ -956,6 +1051,12 @@ class KaraokeWindow(QWidget):
             self.reset_tone()
         elif key == Qt.Key_V:
             self.toggle_video()
+        elif ctrl and key == Qt.Key_B:
+            self.toggle_bgm()
+        elif key == Qt.Key_B and mods & Qt.ShiftModifier:
+            self.skip_bgm()
+        elif key == Qt.Key_Q:
+            self.toggle_qr()
         elif key == Qt.Key_B:
             self.next_background()
         elif key == Qt.Key_BracketRight:
@@ -1012,6 +1113,25 @@ class KaraokeWindow(QWidget):
             return
         self._next_deadline = None
         self.host.start_next_turn()
+
+    def toggle_qr(self) -> None:
+        if self.canvas.party_qr is None:
+            self.show_osd("Activa el modo fiesta en Turnos para ver el código QR")
+            return
+        self.canvas.qr_in_song = not self.canvas.qr_in_song
+        self.show_osd("Código QR durante la canción: " + ("sí" if self.canvas.qr_in_song else "no"))
+
+    def toggle_bgm(self) -> None:
+        s = self.host.settings
+        s.bgm_enabled = not s.bgm_enabled
+        s.save()
+        self.show_osd("Música entre turnos: " + ("sí" if s.bgm_enabled else "no"))
+
+    def skip_bgm(self) -> None:
+        bgm = getattr(self.host, "bgm", None)
+        if bgm is not None and self.host.player.bgm is not None:
+            bgm.skip()
+            self.show_osd("Siguiente tema")
 
     def toggle_guide(self) -> None:
         p = self.host.player

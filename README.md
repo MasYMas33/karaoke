@@ -110,6 +110,19 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 - **Los números se leen en palabras** al sincronizar («24» se busca como «veinticuatro»); en pantalla sigue saliendo «24».
 - **Corregir tiempos** avisa de **qué líneas revisar** (en naranja, con el motivo al pasar el ratón: confianza baja, palabras sin encontrar, que duran demasiado, aplastadas o puestas en un silencio). **R** salta a la siguiente y **A** (**Colocar con IA**) vuelve a colocar las palabras de las líneas elegidas cerca de donde están; lo normal es marcar con **K** dónde empieza la línea y pulsar **A**.
 
+### Modo fiesta (0.12)
+- **Apuntarse desde el móvil**: en **Turnos**, pulsa **Activar modo fiesta**. La pantalla de karaoke muestra un **código QR**; los invitados lo escanean con la cámara (en la misma wifi), buscan en la biblioteca (sin tildes ni mayúsculas, por título o artista) y se apuntan con su nombre. No hay que instalar nada en el móvil.
+- Desde el móvil se ve **quién canta ahora** y **la cola**, y cada uno puede **quitar sus propios turnos**. En la app, los turnos que llegan del móvil llevan 📱 y se pueden reordenar o quitar como siempre.
+- **QR y opciones…**: el código en grande, la dirección (si el equipo tiene varias redes, elige la de la wifi), **cerrar la cola** a turnos nuevos y **cuántos turnos puede tener esperando cada móvil** (2 de serie).
+- **Firewall de Windows**: la primera vez la app ofrece crear una regla para que los móviles puedan entrar (Windows pide permiso de administrador una sola vez). La regla solo abre el puerto de la app (8765) a tu red local. Si alguna vez pulsaste «Cancelar» en el aviso de Windows y el móvil no carga la página, usa **Permitir en el firewall** en **QR y opciones…**.
+- **Música entre turnos**: con la pantalla de karaoke abierta y sin nadie cantando, suena música de fondo con **fundido** (canciones de tu biblioteca al azar, o una carpeta que elijas), y baja sola al empezar la siguiente canción. La tele muestra **«Siguiente: nombre»** junto al QR. **Ctrl+B** quita o pone la música, **Mayús+B** pasa de tema y **Q** enseña el QR pequeño también mientras se canta.
+
+![La tele entre turnos: siguiente cantante y QR](docs/captura_fiesta_tele.png)
+
+![Opciones del modo fiesta](docs/captura_fiesta_opciones.png)
+
+<img src="docs/captura_fiesta_movil.png" alt="La cola vista desde el móvil" width="300">
+
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
 

@@ -117,6 +117,15 @@ class Settings:
     whisper_model: str = "turbo"  # turbo (rápido) | large-v3 (máxima precisión)
     align_mode: str = "auto"      # modelo de alineado palabra a palabra: ver alignment.ALIGN_MODES
     music_folders: list = field(default_factory=list)  # carpetas que forman la biblioteca
+    # Modo fiesta (0.12): apuntarse desde el móvil y música entre turnos
+    party_enabled: bool = False   # servidor web en la wifi de casa
+    party_port: int = 8765
+    party_open: bool = True       # se aceptan turnos nuevos desde los móviles
+    party_max_turns: int = 2      # turnos esperando por móvil (0 = sin límite)
+    party_ip: str = ""            # dirección que sale en el QR; vacío = la de la wifi/cable
+    bgm_enabled: bool = True      # música de fondo entre turnos (con la pantalla de karaoke abierta)
+    bgm_volume: float = 0.35
+    bgm_folder: str = ""          # vacío = canciones de la biblioteca al azar
     # Para el tiempo estimado: segundos de trabajo por segundo de canción (se ajustan solos)
     rate_separate: float = 0.35
     rate_lyrics: float = 0.15
