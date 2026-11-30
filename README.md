@@ -1,4 +1,4 @@
-# Karaoke IA (versión 0.10 – fases 1 a 5 + micro y sonido)
+# Karaoke IA (versión 0.13 – fases 1 a 5, micro y sonido, modo fiesta y personalización)
 
 Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
 El plan completo está en [PLAN.md](PLAN.md).
@@ -122,6 +122,22 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 ![Opciones del modo fiesta](docs/captura_fiesta_opciones.png)
 
 <img src="docs/captura_fiesta_movil.png" alt="La cola vista desde el móvil" width="300">
+
+### Personalización (0.13)
+- **Perfiles de cantante**: cada nombre que se apunta a un turno (desde la app o desde el móvil) tiene su perfil, con **avatar** (un dibujo o una foto) y color. Da igual cómo se escriba: «lucia» es «Lucía». En **Turnos > Cantantes…** se ve **cuántas veces ha cantado**, su **mejor nota y su media**, y sus **récords por canción**; ahí se cambia el nombre, se **unen** dos perfiles de la misma persona o se borra uno. La primera vez se crean solos con los nombres y las notas que ya tenías.
+- **Tono preferido**: cada perfil tiene un tono para todas sus canciones (p. ej. −2), y si alguien cambia el tono durante una canción (**Ctrl+↑/↓**), se le recuerda solo a esa persona y solo para esa canción. Al empezar su turno se pone solo. La velocidad sigue siendo de la canción.
+- En la tele sale el **avatar de quien canta** (al empezar, arriba a la derecha y en «Siguiente»), y al acabar, además del récord de la canción, **tu récord personal** («¡Tu mejor nota en esta canción!»).
+- **Móvil**: debajo de «Tu nombre» salen los cantantes que ya existen para elegirse con un toque (primero los que ya usó ese móvil), y la cola lleva el avatar de cada uno.
+- **Aspecto de la letra** (tecla **A** en la pantalla de karaoke, o **Ajustes > Pantalla de karaoke > Aspecto de la letra…**), con vista previa en directo: **tipo de letra**, negrita, MAYÚSCULAS, **tamaño**, **colores** de la letra por cantar y ya cantada, **contorno** (grosor y color) y sombra, **posición** (arriba, centro o abajo; centrada, a la izquierda o a la derecha) y **alto de la guía de tono**. Trae estilos hechos: Clásico, Contorno negro, Alto contraste, Neón, Tele lejos y Sobre la imagen.
+- **Para ensayar** (ideas de Nightingale): **R** pone o quita **oírte por los altavoces** (se sigue puntuando), **S** **salta la intro**, una **parte instrumental larga** o **el final** (la tele avisa cuando se puede: «S · Saltar la intro»), **L** **vuelve a cantar la línea** que suena o la que acabas de cantar, y **Mayús+←/→** va a la **línea anterior o siguiente**.
+
+![Quien canta, con su avatar, y aviso para saltar la intro](docs/captura_intro_avatar.png)
+
+![Cantantes: tono preferido, resumen y récords por canción](docs/captura_cantantes.png)
+
+![Aspecto de la letra con vista previa](docs/captura_aspecto_letra.png)
+
+![Letra con contorno y alto contraste](docs/captura_letra_contraste.png)
 
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.

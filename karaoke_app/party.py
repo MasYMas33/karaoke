@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, urlparse
 DEFAULT_PORT = 8765
 MAX_NAME = 24          # caracteres del nombre de quien canta
 MAX_RESULTS = 60       # canciones por búsqueda
+MAX_SINGERS = 30      # cantantes que se ofrecen en el móvil para elegir con un toque (0.13)
 FIREWALL_RULE = "Karaoke IA - modo fiesta"
 PAGE_FILE = Path(__file__).with_name("party_page.html")
 
@@ -78,6 +79,7 @@ class PartyState:
     turns: list[dict] = field(default_factory=list)  # {"uid","cantante","cancion","guest"}
     open: bool = True                   # se aceptan turnos nuevos
     max_per_guest: int = 2              # turnos pendientes por móvil (0 = sin límite)
+    singers: list[dict] = field(default_factory=list)  # perfiles (0.13): {"nombre","avatar","guests"}
     version: int = 0
 
     def __post_init__(self):
@@ -96,10 +98,12 @@ class PartyState:
             self.version += 1
 
     def publish(self, now: dict | None, turns: list[dict], *, open_: bool | None = None,
-                max_per_guest: int | None = None) -> None:
+                max_per_guest: int | None = None, singers: list[dict] | None = None) -> None:
         with self._lock:
             self.now = now
             self.turns = turns
+            if singers is not None:
+                self.singers = singers
             if open_ is not None:
                 self.open = open_
             if max_per_guest is not None:
@@ -129,9 +133,15 @@ class PartyState:
     def status(self, guest: str = "") -> dict:
         with self._lock:
             turns = [{"uid": t["uid"], "cantante": t["cantante"], "cancion": t["cancion"],
+                      "avatar": t.get("avatar", ""),
                       "mio": bool(guest) and t.get("guest") == guest} for t in self.turns]
+            # Cantantes para elegir con un toque: primero los que ya usó este móvil
+            mine = [p for p in self.singers if guest and guest in p.get("guests", ())]
+            rest = [p for p in self.singers if p not in mine]
+            singers = [{"nombre": p["nombre"], "avatar": p.get("avatar", ""), "mio": p in mine}
+                       for p in (mine + rest)[:MAX_SINGERS]]
             return {"ahora": self.now, "turnos": turns, "abierto": self.open,
-                    "canciones": len(self.catalog), "version": self.version}
+                    "canciones": len(self.catalog), "version": self.version, "cantantes": singers}
 
     def request_add(self, guest: str, singer: str, song_id: int) -> tuple[bool, str]:
         singer = clean_name(singer)

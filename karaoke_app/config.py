@@ -126,6 +126,10 @@ class Settings:
     bgm_enabled: bool = True      # música de fondo entre turnos (con la pantalla de karaoke abierta)
     bgm_volume: float = 0.35
     bgm_folder: str = ""          # vacío = canciones de la biblioteca al azar
+    # Personalización (0.13): perfiles de cantante y aspecto de la letra
+    profiles_auto: bool = True    # crear un perfil para cada nombre nuevo que se apunte
+    profile_keys: bool = True     # aplicar el tono preferido de quien canta
+    lyrics_style: dict = field(default_factory=dict)  # ver lyric_style.LyricStyle
     # Para el tiempo estimado: segundos de trabajo por segundo de canción (se ajustan solos)
     rate_separate: float = 0.35
     rate_lyrics: float = 0.15
