@@ -1,1 +1,62 @@
-# karaoke
+# Karaoke IA (versión 0.4 – fases 1 y 2)
+
+Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
+El plan completo está en [PLAN.md](PLAN.md).
+
+![Ventana principal con la letra sincronizada](docs/captura_fase2.png)
+
+## Qué hace ya
+- Importa MP3 y FLAC (botón **Importar canciones…** o arrastrando archivos o carpetas a la ventana).
+- Separa cada canción con IA en tu GPU, en segundo plano y con barra de progreso:
+  - **RoFormer Karaoke** (becruily) saca la voz principal con la mejor calidad abierta disponible.
+  - **Demucs** (htdemucs_ft) reparte el resto en **coros, batería, bajo y otros**.
+  - En **Ajustes…** puedes elegir RoFormer de voz completa o solo Demucs (más rápido).
+- Guarda todo en la **biblioteca** (`biblioteca/` dentro de esta carpeta). Si importas la misma canción dos veces, no la repite.
+- Reproductor de prueba con **volumen, silencio y solo por pista** (la voz arranca al 15 %, como voz guía).
+- Elegir la **salida de audio**, incluidos los dispositivos **ASIO**.
+
+### Carpetas de música y cola de análisis
+- **Carpetas de música…**: elige las carpetas donde tienes tus canciones. Todos los MP3 y FLAC (también en subcarpetas) aparecen en la biblioteca **sin copiarse**: la app los lee desde donde están. Se revisan al abrir la app y con **Revisar ahora**. Soltar una carpeta en la ventana la añade también.
+- Las canciones nuevas **no se analizan solas**. Selecciónalas y pulsa **Analizar** (separa las pistas y sincroniza la letra) o **Analizar todo lo pendiente**. Con el botón derecho también puedes **Analizar a continuación**.
+- **Cola de análisis** bajo la biblioteca: muestra qué se está haciendo y qué viene después. Cambia el orden arrastrando o con **Poner la primera**, **Subir**, **Bajar** y **Quitar de la cola**. Cada canción queda lista (pistas y letra) antes de pasar a la siguiente. La cola **se guarda**: si cierras la app, al abrirla sigue por donde iba y en el mismo orden (la canción que estaba a medias empieza de nuevo).
+- El filtro junto al buscador muestra **Sin analizar**, **En cola**, **Listas para cantar** o **Con errores**.
+- Si borras de la biblioteca una canción de una carpeta de música, tu archivo no se toca y no vuelve a aparecer al revisar (impórtala a mano si la quieres de nuevo).
+
+### Letra (fase 2)
+- Al terminar de separar una canción, la app **busca la letra sola** en LRCLIB (y en lyrics.ovh si no está) y la **sincroniza palabra a palabra** escuchando la pista de voz, con IA en tu GPU.
+- Si no aparece en internet, la **transcribe de la voz** con Whisper (revísala, puede tener fallos).
+- Pestaña **Letra**: pegar o editar la letra, abrir un archivo **LRC** o TXT, buscarla en internet eligiendo entre resultados, elegir el **idioma** (español e inglés y ~25 más), volver a sincronizar y **exportar LRC** con tiempos por palabra.
+- **Corregir tiempos…**: tabla con cada palabra; escuchar desde una palabra, escribir el tiempo, moverla ±50 ms o pulsar **K** al ritmo de la canción para marcar dónde empieza. Las palabras dudosas salen en naranja.
+- Mientras suena la canción, la vista previa resalta la palabra que toca.
+
+![Editor de tiempos](docs/captura_editor_tiempos.png)
+
+## Instalación
+No hace falta instalar Python ni nada más: el instalador lo trae todo.
+
+1. Descarga **`KaraokeIA-Setup-x.y.z.exe`** desde [Releases](https://github.com/MasYMas33/karaoke/releases/latest).
+2. Ábrelo. Se instala solo para tu usuario, sin pedir permisos de administrador, y crea el acceso directo **Karaoke IA**.
+3. La primera vez que abras la app te ofrece **descargar el motor de IA** (PyTorch con CUDA, unos 3 GB) con barra de progreso. Se guarda dentro de la carpeta de la app. Si dices “Más tarde”, puedes hacerlo luego en **Ajustes…**.
+4. La primera separación descarga además los modelos (RoFormer Karaoke 1,7 GB y Demucs unos 320 MB).
+5. La primera vez que se sincroniza una letra se descarga el modelo de voz de ese idioma (español 1,3 GB, inglés 360 MB) y, solo si hay que transcribir, Whisper (1,6 GB). Se guardan junto a los demás modelos y se conservan al actualizar.
+
+Solo necesitas el driver de NVIDIA actualizado.
+
+## Actualizaciones
+- La app busca versiones nuevas al abrirse (y con **Buscar actualizaciones**). Si hay una, la descarga y la instala **encima**, sin desinstalar, y vuelve a abrirse sola.
+- También puedes ejecutar un instalador nuevo a mano: se instala sobre el anterior.
+- Se conservan siempre: la biblioteca y los ajustes (`Música\Karaoke IA`), el motor de IA y los modelos (`%LOCALAPPDATA%\Karaoke IA`). Nada de eso se vuelve a descargar.
+
+## Uso
+- Elige tus **Carpetas de música…** o importa canciones sueltas con **Importar canciones…** (se copian a la biblioteca y se analizan solas).
+- En **Ajustes…** puedes elegir el modelo de máxima calidad (`htdemucs_ft`), unas 4 veces más lento, y si la letra se busca, se sincroniza o se transcribe sola.
+- Botón **Sincronizar letra** de la barra: lo hace para todas las canciones seleccionadas.
+
+## Para desarrollar (desde el código)
+- Con Python 3.12: `instalar.bat` crea el entorno y `ejecutar.bat` abre la app (la biblioteca queda en `biblioteca\`).
+- El instalador se genera solo en GitHub Actions con `packaging/build_windows.ps1` + `packaging/installer.iss`.
+
+## Pruebas
+```
+.venv\Scripts\python -m pytest tests
+```

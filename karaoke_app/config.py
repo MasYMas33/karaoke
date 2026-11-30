@@ -1,0 +1,86 @@
+"""Rutas y ajustes persistentes de la app."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+APP_ROOT = Path(__file__).resolve().parent.parent
+# Instalada con el instalador: la biblioteca va a Música\Karaoke IA (la carpeta de la app se
+# puede reemplazar al actualizar). Desde el código fuente: carpeta "biblioteca" junto al código.
+INSTALLED = (APP_ROOT / "instalado.txt").exists()
+_DEFAULT_LIBRARY = Path.home() / "Music" / "Karaoke IA" if INSTALLED else APP_ROOT / "biblioteca"
+LIBRARY_DIR = Path(os.environ.get("KARAOKE_LIBRARY", _DEFAULT_LIBRARY))
+SONGS_DIR = LIBRARY_DIR / "canciones"
+DB_PATH = LIBRARY_DIR / "karaoke.db"
+SETTINGS_PATH = LIBRARY_DIR / "ajustes.json"
+
+# Datos que deben sobrevivir a las actualizaciones y vivir fuera de la carpeta de la app:
+# el motor de IA (PyTorch, ~3 GB) y los modelos descargados.
+DATA_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local" / "share")) / "Karaoke IA"
+ENGINE_DIR = DATA_DIR / f"motor-py{sys.version_info.major}{sys.version_info.minor}"
+MODELS_DIR = DATA_DIR / "modelos"
+
+
+def activate_engine_path() -> None:
+    """Hace visible el motor de IA descargado (solo en la app instalada)."""
+    if INSTALLED and ENGINE_DIR.is_dir() and str(ENGINE_DIR) not in sys.path:
+        sys.path.insert(0, str(ENGINE_DIR))
+
+
+SUPPORTED_EXTENSIONS = {".mp3", ".flac"}
+# "backing" (coros) solo existe con los modelos RoFormer Karaoke; las otras cuatro siempre.
+STEM_NAMES = ["vocals", "backing", "drums", "bass", "other"]
+REQUIRED_STEMS = ["vocals", "drums", "bass", "other"]
+STEM_LABELS = {"vocals": "Voz", "backing": "Coros", "drums": "Batería", "bass": "Bajo", "other": "Otros"}
+
+# Modos de separación. La voz se saca con RoFormer (mejor calidad) y el resto con Demucs.
+SEPARATION_MODES = {
+    "karaoke": "RoFormer Karaoke + Demucs: voz principal aparte, coros en su propia pista (recomendado)",
+    "voz": "RoFormer voz completa + Demucs: toda la voz junta, coros incluidos",
+    "demucs": "Solo Demucs: el más rápido, peor separación de la voz",
+}
+ROFORMER_MODELS = {
+    "karaoke": "mel_band_roformer_karaoke_becruily.ckpt",
+    "voz": "model_bs_roformer_ep_368_sdr_12.9628.ckpt",
+}
+
+# Modelos de Demucs que ofrecemos (para batería, bajo y otros)
+DEMUCS_MODELS = {
+    "htdemucs": "Rápido (htdemucs)",
+    "htdemucs_ft": "Máxima calidad, 4x más lento (htdemucs_ft)",
+}
+
+
+@dataclass
+class Settings:
+    separation_mode: str = "karaoke"
+    demucs_model: str = "htdemucs_ft"
+    device: str = "auto"  # auto | cuda | cpu
+    output_device: str = ""  # nombre "API :: dispositivo"; vacío = predeterminado
+    stem_volumes: dict = field(default_factory=lambda: {"vocals": 0.15})
+    auto_lyrics: bool = True      # al terminar de separar, buscar y sincronizar la letra
+    search_online: bool = True    # buscar la letra en LRCLIB / lyrics.ovh
+    auto_transcribe: bool = True  # si no aparece, transcribirla de la voz con Whisper
+    verify_lyrics: bool = True    # comprobar la letra contra lo que se canta y elegir la que cuadra
+    whisper_model: str = "turbo"  # turbo (rápido) | large-v3 (máxima precisión)
+    music_folders: list = field(default_factory=list)  # carpetas que forman la biblioteca
+
+    @classmethod
+    def load(cls) -> "Settings":
+        try:
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+            return cls(**known)
+        except (OSError, ValueError, TypeError):
+            return cls()
+
+    def save(self) -> None:
+        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS_PATH.write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def ensure_dirs() -> None:
+    SONGS_DIR.mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,287 @@
+"""Carpetas de música (la biblioteca se llena sola) y panel de la cola de análisis."""
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QDialog,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import library as lib
+from ..jobs import LYRICS, SEPARATE, TRANSCRIBE, JobQueue
+
+
+class FolderScanner(QObject):
+    """Revisa las carpetas de música en segundo plano y añade las canciones nuevas."""
+
+    progress = Signal(int, int, str)      # hechos, total, nombre
+    finished = Signal(list, list)         # ids añadidos, errores
+
+    def __init__(self, library: lib.Library):
+        super().__init__()
+        self.library = library
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._again: list[Path] | None = None
+        self._lock = threading.Lock()
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def scan(self, folders: list[Path]) -> None:
+        with self._lock:
+            if self.running:
+                self._again = list(folders)  # se revisa otra vez al terminar
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run, args=(list(folders),),
+                                            name="karaoke-scan", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _run(self, folders: list[Path]) -> None:
+        while True:
+            added: list[int] = []
+            errors: list[str] = []
+            for folder in folders:
+                if self._stop.is_set():
+                    break
+                if not Path(folder).is_dir():
+                    errors.append(f"{folder}: la carpeta no existe o no está conectada")
+                    continue
+                try:
+                    ids, errs = self.library.scan_folder(
+                        Path(folder), progress=lambda i, n, name: self.progress.emit(i, n, name),
+                        cancel=self._stop.is_set)
+                except Exception as exc:  # noqa: BLE001 - permisos, disco desconectado…
+                    ids, errs = [], [f"{folder}: {exc}"]
+                added += ids
+                errors += errs
+            self.finished.emit(added, errors)
+            with self._lock:
+                folders, self._again = self._again, None
+                if not folders or self._stop.is_set():
+                    self._thread = None
+                    return
+
+
+class FoldersDialog(QDialog):
+    """Lista de carpetas de música: añadir, quitar y revisar."""
+
+    def __init__(self, folders: list[str], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Carpetas de música")
+        self.setMinimumWidth(560)
+        self.rescan = False
+        layout = QVBoxLayout(self)
+        info = QLabel(
+            "Las canciones MP3 y FLAC de estas carpetas (y sus subcarpetas) aparecen en tu biblioteca. "
+            "No se copian ni se mueven: la app las lee desde donde están. Se revisan al abrir la app "
+            "y cada vez que pulses “Revisar ahora”.<br><br>"
+            "Las canciones nuevas no se analizan solas: selecciónalas y pulsa <b>Analizar</b>, "
+            "en el orden que quieras."
+        )
+        info.setWordWrap(True)
+        layout.addWidget(info)
+
+        self.list = QListWidget()
+        self.list.setMinimumHeight(140)
+        for folder in folders:
+            self.list.addItem(folder)
+        self.list.itemSelectionChanged.connect(self._update_buttons)
+        layout.addWidget(self.list)
+        self.empty = QLabel("Todavía no has añadido ninguna carpeta.")
+        self.empty.setObjectName("hint")
+        layout.addWidget(self.empty)
+
+        row = QHBoxLayout()
+        self.btn_add = QPushButton("Añadir carpeta…")
+        self.btn_add.clicked.connect(self._add)
+        self.btn_remove = QPushButton("Quitar carpeta")
+        self.btn_remove.setToolTip("Deja de revisarla. Las canciones ya añadidas siguen en la biblioteca.")
+        self.btn_remove.clicked.connect(self._remove)
+        row.addWidget(self.btn_add)
+        row.addWidget(self.btn_remove)
+        row.addStretch(1)
+        self.btn_scan = QPushButton("Revisar ahora")
+        self.btn_scan.clicked.connect(self._scan)
+        btn_close = QPushButton("Cerrar")
+        btn_close.clicked.connect(self.accept)
+        row.addWidget(self.btn_scan)
+        row.addWidget(btn_close)
+        layout.addLayout(row)
+        self._update_buttons()
+
+    def folders(self) -> list[str]:
+        return [self.list.item(i).text() for i in range(self.list.count())]
+
+    def _update_buttons(self) -> None:
+        has = self.list.count() > 0
+        self.empty.setVisible(not has)
+        self.btn_remove.setEnabled(bool(self.list.selectedItems()))
+        self.btn_scan.setEnabled(has)
+
+    def _add(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Elegir carpeta de música", str(Path.home() / "Music"))
+        if not path:
+            return
+        path = str(Path(path))
+        if path not in self.folders():
+            self.list.addItem(path)
+            self.rescan = True
+        self._update_buttons()
+
+    def _remove(self) -> None:
+        for item in self.list.selectedItems():
+            self.list.takeItem(self.list.row(item))
+        self._update_buttons()
+
+    def _scan(self) -> None:
+        self.rescan = True
+        self.accept()
+
+
+KIND_LABELS = {SEPARATE: "pistas", LYRICS: "letra", TRANSCRIBE: "transcribir la letra"}
+
+
+class QueuePanel(QWidget):
+    """La cola de análisis: lo que se está haciendo ahora y lo que viene, reordenable."""
+
+    def __init__(self, library: lib.Library, jobs: JobQueue, parent=None):
+        super().__init__(parent)
+        self.library = library
+        self.jobs = jobs
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 4, 0, 0)
+
+        head = QHBoxLayout()
+        self.title = QLabel("<b>Cola de análisis</b>")
+        head.addWidget(self.title)
+        head.addStretch(1)
+        layout.addLayout(head)
+        self.now = QLabel("")
+        self.now.setWordWrap(True)
+        layout.addWidget(self.now)
+
+        self.list = QListWidget()
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.list.setDragDropMode(QAbstractItemView.InternalMove)
+        self.list.setDefaultDropAction(Qt.MoveAction)
+        self.list.setToolTip("Arrastra las canciones para cambiar el orden")
+        self.list.model().rowsMoved.connect(self._dragged)
+        self.list.itemSelectionChanged.connect(self._update_buttons)
+        self.list.setMaximumHeight(170)
+        layout.addWidget(self.list)
+
+        row = QHBoxLayout()
+        self.btn_first = QPushButton("Poner la primera")
+        self.btn_first.clicked.connect(self._first)
+        self.btn_up = QPushButton("Subir")
+        self.btn_up.clicked.connect(lambda: self._move(-1))
+        self.btn_down = QPushButton("Bajar")
+        self.btn_down.clicked.connect(lambda: self._move(1))
+        self.btn_remove = QPushButton("Quitar de la cola")
+        self.btn_remove.clicked.connect(self._remove)
+        for b in (self.btn_first, self.btn_up, self.btn_down, self.btn_remove):
+            row.addWidget(b)
+        row.addStretch(1)
+        layout.addLayout(row)
+
+        self._now_msg = ""
+        jobs.queue_changed.connect(self.refresh)
+        self.refresh()
+
+    # ---- datos -----------------------------------------------------------
+    def refresh(self) -> None:
+        selected = set(self.selected_ids())
+        jobs = self.jobs.pending_jobs()
+        kinds: dict[int, list[str]] = {}
+        for kind, sid in jobs:
+            label = KIND_LABELS.get(kind, kind)
+            if kind == SEPARATE and self.jobs.lyrics_follows(sid):
+                label = "pistas y letra"
+            if label not in kinds.setdefault(sid, []):
+                kinds[sid].append(label)
+        self.list.blockSignals(True)
+        self.list.clear()
+        for pos, sid in enumerate(self.jobs.pending_songs(), start=1):
+            song = self.library.get(sid)
+            name = song.display_name if song else f"#{sid}"
+            item = QListWidgetItem(f"{pos}. {name}  ·  {', '.join(kinds.get(sid, []))}")
+            item.setData(Qt.UserRole, sid)
+            self.list.addItem(item)
+            item.setSelected(sid in selected)
+        self.list.blockSignals(False)
+        n = self.list.count()
+        self.title.setText(f"<b>Cola de análisis</b> ({n} en espera)" if n else "<b>Cola de análisis</b>")
+        self._update_now()
+        self._update_buttons()
+
+    def set_progress(self, song_id: int, kind: str, frac: float, msg: str) -> None:
+        current = self.jobs.current_job
+        if current and current[1] == song_id:
+            self._now_msg = f"{msg}"
+            self._update_now()
+
+    def _update_now(self) -> None:
+        current = self.jobs.current_job
+        if current is None:
+            self._now_msg = ""
+            waiting = self.list.count()
+            self.now.setText("Esperando…" if waiting else
+                             "No hay nada en cola. Selecciona canciones en la biblioteca y pulsa “Analizar”.")
+            return
+        kind, sid = current
+        song = self.library.get(sid)
+        name = song.display_name if song else f"#{sid}"
+        what = "Separando pistas" if kind == SEPARATE else "Letra"
+        self.now.setText(f"Ahora: <b>{name}</b> · {self._now_msg or what + '…'}")
+
+    def selected_ids(self) -> list[int]:
+        return [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())
+                if self.list.item(i).isSelected()]
+
+    def _update_buttons(self) -> None:
+        sel = bool(self.list.selectedItems())
+        for b in (self.btn_first, self.btn_up, self.btn_down, self.btn_remove):
+            b.setEnabled(sel)
+
+    # ---- acciones --------------------------------------------------------
+    def _dragged(self, *_args) -> None:
+        order = [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())]
+        self.jobs.set_song_order(order)
+
+    def _first(self) -> None:
+        ids = self.selected_ids()
+        order = ids + [sid for sid in self.jobs.pending_songs() if sid not in ids]
+        self.jobs.set_song_order(order)
+
+    def _move(self, delta: int) -> None:
+        ids = self.selected_ids()
+        order = self.jobs.pending_songs()
+        # Mover en bloque, empezando por el extremo hacia el que se mueve para no pisarse
+        for sid in (ids if delta < 0 else reversed(ids)):
+            i = order.index(sid)
+            j = i + delta
+            if 0 <= j < len(order) and order[j] not in ids:
+                order[i], order[j] = order[j], order[i]
+        self.jobs.set_song_order(order)
+
+    def _remove(self) -> None:
+        for sid in self.selected_ids():
+            if sid != self.jobs.current:
+                self.jobs.cancel(sid)

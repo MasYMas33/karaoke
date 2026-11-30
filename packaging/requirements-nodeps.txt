@@ -1,0 +1,4 @@
+demucs>=4.1.0
+julius
+audio-separator>=0.48
+rotary-embedding-torch>=0.6.1,<0.7

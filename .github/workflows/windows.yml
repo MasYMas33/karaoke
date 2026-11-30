@@ -1,0 +1,69 @@
+name: Instalador de Windows
+
+on:
+  push:
+    # main: cada versión nueva se publica sola. publicar: para sacar una versión antes de fusionar.
+    branches: [main, publicar]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Librerías del sistema para Qt y audio
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libportaudio2
+      - name: Dependencias (PyTorch para CPU, solo para las pruebas)
+        run: |
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: Pruebas
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q tests
+
+  instalador:
+    runs-on: windows-latest
+    needs: pruebas
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versión
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") { $v = "${{ github.ref_name }}".TrimStart("v") }
+          else { $v = (Select-String -Path karaoke_app/__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value }
+          "value=$v" >> $env:GITHUB_OUTPUT
+      - name: Construir la carpeta con Python incluido
+        shell: pwsh
+        run: ./packaging/build_windows.ps1 -Verificar
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc "/DAppVersion=${{ steps.version.outputs.value }}" packaging/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup falló" }
+      - name: Subir el instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: KaraokeIA-Setup-${{ steps.version.outputs.value }}
+          path: build/installer/*.exe
+          if-no-files-found: error
+      - name: Publicar versión (etiqueta v*, o push a main/publicar)
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.value }}
+          name: Karaoke IA ${{ steps.version.outputs.value }}
+          target_commitish: ${{ github.sha }}
+          make_latest: "true"
+          files: build/installer/*.exe
