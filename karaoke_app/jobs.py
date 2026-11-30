@@ -20,7 +20,7 @@ SEPARATE = "separar"
 LYRICS = "letra"        # buscar letra si falta + sincronizar palabra a palabra
 TRANSCRIBE = "transcribir"  # ignorar la letra que haya y transcribir la voz con Whisper
 
-ENGINE_MISSING = "Falta el motor de IA. Descárgalo en Ajustes > Descargar motor de IA."
+ENGINE_MISSING = "Falta el motor de IA. Descárgalo en Ajustes > Separación de pistas."
 
 
 class JobQueue(QObject):

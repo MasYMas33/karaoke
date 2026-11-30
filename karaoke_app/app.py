@@ -31,6 +31,17 @@ QPushButton#sideLink { text-align: left; padding: 7px 12px; border: none; border
 QPushButton#sideLink:hover { background: #24262a; color: white; }
 QLabel#muted { color: #8b9098; }
 
+/* Ventana de Ajustes (0.15) */
+QDialog#settingsWindow { background: #1e1f22; }
+QListWidget#settingsNav { background: #141518; border: none; border-right: 1px solid #2a2c30;
+    padding: 12px 8px; outline: none; }
+QListWidget#settingsNav::item { padding: 8px 12px; border-radius: 8px; color: #c9ccd1; }
+QListWidget#settingsNav::item:disabled { color: #7d828a; padding: 14px 8px 2px 8px; }
+QListWidget#settingsNav::item:hover:enabled { background: #24262a; }
+QListWidget#settingsNav::item:selected { background: #2e2231; color: #ff7ac8; }
+QFrame#settingsLine { color: #2a2c30; }
+QPushButton#micButton:checked { background: #1f7a4d; color: white; border: none; }
+
 /* Contenido */
 QLabel#pageTitle { font-size: 20pt; font-weight: 700; }
 QLabel#songTitle { font-size: 18pt; font-weight: 700; }

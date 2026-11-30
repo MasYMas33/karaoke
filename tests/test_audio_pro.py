@@ -255,7 +255,7 @@ def test_settings_dialog_outputs(libdir):
 
     from karaoke_app import config
     from karaoke_app.player import SAME_DEVICE
-    from karaoke_app.ui.main_window import SettingsDialog
+    from karaoke_app.ui.settings_window import SettingsWindow as SettingsDialog
 
     app = QApplication.instance() or QApplication([])  # noqa: F841
     s = config.Settings()

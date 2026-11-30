@@ -294,7 +294,7 @@ def test_mic_page_and_karaoke_guide(libdir, monkeypatch):
 
     # Página del micrófono: presets y efectos
     w.show_page(w.PAGE_MIC)
-    assert w.pages.currentWidget() is w.mic_panel
+    assert w.settings_window.mic_visible() and w.settings_window.current_section() == "micro"
     mp = w.mic_panel
     mp.choose_preset("Estadio")
     assert p.mic_params.echo_on and settings.mic_preset == "Estadio"
@@ -377,7 +377,7 @@ def test_settings_dialog_lists_audio_options(libdir):
     from PySide6.QtWidgets import QApplication
 
     from karaoke_app import config
-    from karaoke_app.ui.main_window import SettingsDialog
+    from karaoke_app.ui.settings_window import SettingsWindow as SettingsDialog
 
     app = QApplication.instance() or QApplication([])  # noqa: F841
     s = config.Settings()

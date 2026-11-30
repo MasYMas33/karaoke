@@ -1,4 +1,4 @@
-"""Modo fiesta en la ventana principal: interruptor en Turnos y ventana con el QR y las opciones."""
+"""Modo fiesta: interruptor en Turnos y las secciones «Modo fiesta» y «Música entre turnos» de Ajustes."""
 from __future__ import annotations
 
 import sys
@@ -8,8 +8,6 @@ from PySide6.QtGui import QColor, QDesktopServices, QPainter
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
-    QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -72,7 +70,8 @@ class PartyBox(QFrame):
         self.btn.setToolTip("Los invitados se apuntan a cantar desde el móvil escaneando un código QR "
                             "en la tele (misma wifi, sin instalar nada)")
         self.btn.toggled.connect(self.toggled)
-        self.btn_opts = QPushButton("QR y opciones…")
+        self.btn_opts = QPushButton("Ver el QR…")
+        self.btn_opts.setToolTip("Código QR en grande y opciones (Ajustes > Modo fiesta)")
         self.btn_opts.clicked.connect(self.options_requested)
         row.addWidget(self.btn, 1)
         row.addWidget(self.btn_opts)
@@ -97,19 +96,31 @@ class PartyBox(QFrame):
         elif on:
             self.info.setText(f"Desde el móvil, en la misma wifi: {url}\nEl código QR sale en la pantalla de karaoke.")
         else:
-            self.info.setText("Apúntate desde el móvil: la tele muestra un código QR.")
+            self.info.setText("Tus amigos ponen canciones en la cola desde su móvil: actívalo y que "
+                              "escaneen el código QR de la tele.")
 
 
-class PartyDialog(QDialog):
-    """QR grande, dirección y opciones del modo fiesta y de la música entre turnos."""
+class PartyPage(QWidget):
+    """Ajustes > Modo fiesta: QR grande, dirección y opciones para apuntarse desde el móvil."""
 
     def __init__(self, host, parent=None):
-        super().__init__(parent or host)
+        super().__init__(parent)
         self.host = host
         s = host.settings
-        self.setWindowTitle("Modo fiesta")
-        self.setMinimumWidth(520)
         v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(12)
+
+        how = QLabel("<b>Cómo funciona</b><br>"
+                     "1. Enciende el modo fiesta aquí o en el panel de Turnos.<br>"
+                     "2. Tus amigos escanean el código con la cámara del móvil (misma wifi, sin instalar nada). "
+                     "El código sale aquí y en la pantalla de karaoke entre canciones (tecla Q durante la "
+                     "canción).<br>"
+                     "3. Escriben su nombre, buscan una canción ya analizada y la ponen en la cola de turnos. "
+                     "Desde el móvil ven la cola, en qué puesto van y pueden quitar su turno.")
+        how.setWordWrap(True)
+        how.setTextFormat(Qt.RichText)
+        v.addWidget(how)
 
         top = QHBoxLayout()
         self.qr = QrWidget(220)
@@ -130,7 +141,7 @@ class PartyDialog(QDialog):
         v.addLayout(top)
 
         form = QFormLayout()
-        self.on = QCheckBox("Servidor para los móviles encendido")
+        self.on = QCheckBox("Modo fiesta encendido (los móviles pueden entrar)")
         self.on.setChecked(bool(host.party_running()))
         self.on.toggled.connect(self._toggle)
         form.addRow(self.on)
@@ -144,6 +155,7 @@ class PartyDialog(QDialog):
         self.ip.currentTextChanged.connect(self._ip_changed)
         form.addRow("Dirección del QR:", self.ip)
         self.open_ = QCheckBox("Aceptar turnos nuevos desde los móviles")
+        self.open_.setToolTip("Desmárcalo para cerrar la lista (p. ej. al final de la noche) sin apagar el modo fiesta")
         self.open_.setChecked(bool(s.party_open))
         self.open_.toggled.connect(self._options_changed)
         form.addRow(self.open_)
@@ -151,6 +163,7 @@ class PartyDialog(QDialog):
         self.max_turns.setRange(0, 10)
         self.max_turns.setSpecialValueText("Sin límite")
         self.max_turns.setValue(int(s.party_max_turns))
+        self.max_turns.setToolTip("Cuántas canciones puede tener esperando cada móvil a la vez")
         self.max_turns.valueChanged.connect(self._options_changed)
         form.addRow("Turnos esperando por móvil:", self.max_turns)
 
@@ -165,48 +178,14 @@ class PartyDialog(QDialog):
         fw.addWidget(self.btn_fw)
         form.addRow("Firewall:", fw)
         v.addLayout(form)
-
-        line = QFrame()
-        line.setFrameShape(QFrame.HLine)
-        v.addWidget(line)
-        form2 = QFormLayout()
-        self.bgm_on = QCheckBox("Música de fondo entre turnos, con fundido")
-        self.bgm_on.setChecked(bool(s.bgm_enabled))
-        self.bgm_on.toggled.connect(self._bgm_changed)
-        form2.addRow(self.bgm_on)
-        self.bgm_vol = QSlider(Qt.Horizontal)
-        self.bgm_vol.setRange(0, 100)
-        self.bgm_vol.setValue(int(round(float(s.bgm_volume) * 100)))
-        self.bgm_vol.valueChanged.connect(self._bgm_changed)
-        form2.addRow("Volumen:", self.bgm_vol)
-        frow = QHBoxLayout()
-        self.bgm_folder = QLabel("")
-        self.bgm_folder.setWordWrap(True)
-        b1 = QPushButton("Elegir carpeta…")
-        b1.clicked.connect(self._pick_folder)
-        b2 = QPushButton("Usar la biblioteca")
-        b2.clicked.connect(lambda: self._set_folder(""))
-        frow.addWidget(self.bgm_folder, 1)
-        frow.addWidget(b1)
-        frow.addWidget(b2)
-        form2.addRow("Qué suena:", frow)
-        v.addLayout(form2)
-        hint = QLabel("La música suena con la pantalla de karaoke abierta mientras no canta nadie, y baja "
-                      "sola al empezar la siguiente canción. En la pantalla de karaoke: Ctrl+B la quita o "
-                      "la pone, Mayús+B pasa al siguiente tema y Q muestra el QR también mientras se canta.")
-        hint.setObjectName("muted")
-        hint.setWordWrap(True)
-        v.addWidget(hint)
-        buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        buttons.button(QDialogButtonBox.Close).setText("Cerrar")
-        buttons.rejected.connect(self.reject)
-        v.addWidget(buttons)
-        self._set_folder(s.bgm_folder, save=False)
+        v.addStretch(1)
         self.refresh()
 
-    # ---- estado ----
     def refresh(self) -> None:
         running = self.host.party_running()
+        self.on.blockSignals(True)
+        self.on.setChecked(running)
+        self.on.blockSignals(False)
         url = self.host.party_url()
         qr, _ = self.host.party_qr()
         self.qr.set_matrix(qr)
@@ -214,7 +193,8 @@ class PartyDialog(QDialog):
         self.url.setText(url if running else "")
         err = self.host.party_error()
         self.state.setText(err or ("Escanea el código con la cámara del móvil (misma wifi) para apuntarte."
-                                   if running else "El modo fiesta está apagado."))
+                                   if running else "El modo fiesta está apagado. Márcalo abajo para que "
+                                   "aparezca el código QR."))
         self.btn_open.setEnabled(running)
         exists = party.firewall_rule_exists()
         if sys.platform != "win32":
@@ -249,6 +229,47 @@ class PartyDialog(QDialog):
         if not ok:
             self.fw_label.setText("No se creó la regla (¿se canceló el aviso de Windows?).")
 
+
+class BgmPage(QWidget):
+    """Ajustes > Música entre turnos."""
+
+    def __init__(self, host, parent=None):
+        super().__init__(parent)
+        self.host = host
+        s = host.settings
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        form2 = QFormLayout()
+        self.bgm_on = QCheckBox("Música de fondo entre turnos, con fundido")
+        self.bgm_on.setChecked(bool(s.bgm_enabled))
+        self.bgm_on.toggled.connect(self._bgm_changed)
+        form2.addRow(self.bgm_on)
+        self.bgm_vol = QSlider(Qt.Horizontal)
+        self.bgm_vol.setRange(0, 100)
+        self.bgm_vol.setValue(int(round(float(s.bgm_volume) * 100)))
+        self.bgm_vol.valueChanged.connect(self._bgm_changed)
+        form2.addRow("Volumen:", self.bgm_vol)
+        frow = QHBoxLayout()
+        self.bgm_folder = QLabel("")
+        self.bgm_folder.setWordWrap(True)
+        b1 = QPushButton("Elegir carpeta…")
+        b1.clicked.connect(self._pick_folder)
+        b2 = QPushButton("Usar la biblioteca")
+        b2.clicked.connect(lambda: self._set_folder(""))
+        frow.addWidget(self.bgm_folder, 1)
+        frow.addWidget(b1)
+        frow.addWidget(b2)
+        form2.addRow("Qué suena:", frow)
+        v.addLayout(form2)
+        hint = QLabel("La música suena con la pantalla de karaoke abierta mientras no canta nadie, y baja "
+                      "sola al empezar la siguiente canción. En la pantalla de karaoke: Ctrl+B la quita o "
+                      "la pone y Mayús+B pasa al siguiente tema.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        v.addWidget(hint)
+        v.addStretch(1)
+        self._set_folder(s.bgm_folder, save=False)
+
     def _bgm_changed(self, *_args) -> None:
         s = self.host.settings
         s.bgm_enabled = self.bgm_on.isChecked()
@@ -266,5 +287,5 @@ class PartyDialog(QDialog):
         if save:
             self.host.settings.bgm_folder = folder
             self.host.settings.save()
-            if self.host.bgm is not None:
+            if getattr(self.host, "bgm", None) is not None:
                 self.host.bgm.skip()
