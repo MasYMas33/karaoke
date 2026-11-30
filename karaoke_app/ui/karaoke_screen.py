@@ -1543,6 +1543,7 @@ class KaraokeWindow(QWidget):
     def apply_style(self, style: LyricStyle) -> None:
         self.canvas.lyric_style = style
         self.canvas._paths.clear()
+        self.canvas.__dict__.pop("_text_cache", None)  # imágenes de texto del estilo anterior
         self.canvas.update()
 
     def edit_style(self) -> None:

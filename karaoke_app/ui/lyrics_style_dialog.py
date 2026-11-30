@@ -240,6 +240,7 @@ class LyricsStyleDialog(QDialog):
         self.preview.lyric_style = self.lstyle
         self.preview.text_scale = self.size_slider.value() / 100.0
         self.preview._paths.clear()
+        self.preview.__dict__.pop("_text_cache", None)
         self.preview.update()
 
     def _animate(self) -> None:
