@@ -222,7 +222,6 @@ class MicPanel(QWidget):
         self.status = QLabel("")
         self.status.setObjectName("muted")
         self.status.setWordWrap(True)
-        outer.addWidget(self.status)
 
         # ---- activar, entrada y nivel ---------------------------------------
         top = QFrame()
@@ -257,7 +256,7 @@ class MicPanel(QWidget):
         self.mic_route = QComboBox()
         for key, label in ROUTE_LABELS.items():
             self.mic_route.addItem(label, key)
-        self.mic_route.setToolTip("Por dónde se oyen los micros cuando hay cascos (Ajustes > Audio)")
+        self.mic_route.setToolTip("Por dónde se oyen los micros cuando hay cascos (Ajustes > Audio y tarjeta)")
         self.mic_route.setCurrentIndex(max(0, self.mic_route.findData(settings.routes.get("mic", "both"))))
         self.mic_route.currentIndexChanged.connect(self._route_changed)
         self.btn_audio = QPushButton("Ajustes de audio…")
@@ -339,15 +338,29 @@ class MicPanel(QWidget):
         prow.addStretch(1)
 
         # ---- efectos -----------------------------------------------------------
+        # Tres bloques que la ventana de Ajustes muestra en secciones distintas (0.15):
+        # micrófono (entrada y nivel), efectos de voz, y guía de tono y puntuación.
+        self.section_input = QWidget()
+        iv = QVBoxLayout(self.section_input)
+        iv.setContentsMargins(0, 0, 0, 0)
+        iv.setSpacing(10)
+        iv.addWidget(self.status)
+        iv.addWidget(top)
+        iv.addStretch(1)
+        self.section_fx = QWidget()
+        fv = QVBoxLayout(self.section_fx)
+        fv.setContentsMargins(0, 0, 0, 0)
+        fv.setSpacing(10)
+        fv.addLayout(prow)
+        fx_box = QWidget()
+        fv.addWidget(fx_box)
+        fv.addStretch(1)
         content = QWidget()
         cv = QVBoxLayout(content)
         cv.setContentsMargins(0, 0, 8, 0)
         cv.setSpacing(10)
-        cv.addWidget(top)
-        cv.addLayout(prow)
-        fx_box = QWidget()
-        cv.addWidget(fx_box)
-        cv.addStretch(1)
+        cv.addWidget(self.section_input)
+        cv.addWidget(self.section_fx)
         fx_grid = QGridLayout(fx_box)
         fx_grid.setContentsMargins(0, 0, 0, 0)
         fx_grid.setSpacing(10)
@@ -438,7 +451,9 @@ class MicPanel(QWidget):
         v.addLayout(d)
         v.addWidget(self.offset)
         v.addStretch(1)
-        fx_grid.addWidget(sc, 3, 1)
+        self.section_score = sc
+        cv.addWidget(sc)
+        cv.addStretch(1)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)

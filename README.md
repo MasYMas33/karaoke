@@ -1,4 +1,4 @@
-# Karaoke IA (versión 0.13 – fases 1 a 5, micro y sonido, modo fiesta y personalización)
+# Karaoke IA (versión 0.15 – fases 1 a 5, micro y sonido, modo fiesta, personalización y ajustes ordenados)
 
 Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
 El plan completo está en [PLAN.md](PLAN.md).
@@ -13,7 +13,7 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 - **Cola de análisis** a la derecha, con una **barra de progreso de toda la cola**, el **tiempo que falta** y la hora a la que terminará. La estimación sale de lo que duran las canciones y se ajusta sola con lo que tarda tu ordenador.
 - **Ficha de la canción** en el mismo panel derecho: con los botones **Cola** y **Canción** de arriba cambias entre la cola y la información de la canción elegida (duración, archivo y carpeta, pistas separadas, modelo, origen e idioma de la letra y cuánto coincide con la voz). Al elegir una canción ya analizada se abre su ficha sola; las demás muestran la cola.
 - **Reproductor** siempre abajo: canción que suena, reproducir/pausa (barra espaciadora), posición, **Voz guía** y acceso al **Mezclador**.
-- **Ajustes** agrupados en Audio (sistema de audio ASIO/WASAPI/MME, salida, micrófono, búfer y frecuencia), Separación de pistas y Letra.
+- **Ajustes** en su propia ventana, con una sección para cada tema (ver «Ajustes ordenados (0.15)»).
 
 ## Qué hace ya
 - Importa MP3 y FLAC (**Importar canciones…** en el menú lateral o arrastrando archivos o carpetas a la ventana).
@@ -113,8 +113,8 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 ### Modo fiesta (0.12)
 - **Apuntarse desde el móvil**: en **Turnos**, pulsa **Activar modo fiesta**. La pantalla de karaoke muestra un **código QR**; los invitados lo escanean con la cámara (en la misma wifi), buscan en la biblioteca (sin tildes ni mayúsculas, por título o artista) y se apuntan con su nombre. No hay que instalar nada en el móvil.
 - Desde el móvil se ve **quién canta ahora** y **la cola**, y cada uno puede **quitar sus propios turnos**. En la app, los turnos que llegan del móvil llevan 📱 y se pueden reordenar o quitar como siempre.
-- **QR y opciones…**: el código en grande, la dirección (si el equipo tiene varias redes, elige la de la wifi), **cerrar la cola** a turnos nuevos y **cuántos turnos puede tener esperando cada móvil** (2 de serie).
-- **Firewall de Windows**: la primera vez la app ofrece crear una regla para que los móviles puedan entrar (Windows pide permiso de administrador una sola vez). La regla solo abre el puerto de la app (8765) a tu red local. Si alguna vez pulsaste «Cancelar» en el aviso de Windows y el móvil no carga la página, usa **Permitir en el firewall** en **QR y opciones…**.
+- **Ver el QR…** (Ajustes > Modo fiesta): el código en grande, la dirección (si el equipo tiene varias redes, elige la de la wifi), **cerrar la cola** a turnos nuevos y **cuántos turnos puede tener esperando cada móvil** (2 de serie).
+- **Firewall de Windows**: la primera vez la app ofrece crear una regla para que los móviles puedan entrar (Windows pide permiso de administrador una sola vez). La regla solo abre el puerto de la app (8765) a tu red local. Si alguna vez pulsaste «Cancelar» en el aviso de Windows y el móvil no carga la página, usa **Permitir en el firewall** en **Ajustes > Modo fiesta**.
 - **Música entre turnos**: con la pantalla de karaoke abierta y sin nadie cantando, suena música de fondo con **fundido** (canciones de tu biblioteca al azar, o una carpeta que elijas), y baja sola al empezar la siguiente canción. La tele muestra **«Siguiente: nombre»** junto al QR. **Ctrl+B** quita o pone la música, **Mayús+B** pasa de tema y **Q** enseña el QR pequeño también mientras se canta.
 
 ![La tele entre turnos: siguiente cantante y QR](docs/captura_fiesta_tele.png)
@@ -148,6 +148,23 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 - Pantalla de karaoke: cada fotograma a 1080p pasa de 30-64 ms a unos 4 ms (la letra se dibuja una vez y se reutiliza).
 - La ventana sale sin esperar a cargar el motor de IA.
 - `herramientas/medir_velocidad.py` mide antes/después en la GPU real y la diferencia de sonido en dB.
+
+### Ajustes ordenados (0.15)
+- **Una ventana de Ajustes con secciones**, como los ajustes de Windows: a la izquierda la lista y a la derecha solo lo de ese tema. No bloquea la app (puedes dejarla abierta mientras suena una canción) y **todo se guarda solo**, sin botón «Guardar». Los cambios de tarjeta esperan medio segundo antes de reabrir el audio.
+  - **Sonido**: *Audio y tarjeta* (ASIO/WASAPI, altavoces, cascos, búfer, frecuencia, igualar volumen), *Micrófono* (entradas, varios micros, ganancia, volumen, asistente, prueba de latencia, perfil Scarlett), *Efectos de voz* (presets y cada efecto) y *Tono y puntuación*.
+  - **Fiesta**: *Modo fiesta (móviles)* con el QR grande y una explicación de cómo se apuntan tus amigos, *Música entre turnos* y *Cantantes*.
+  - **Pantalla**: *Pantalla de karaoke* (fondo, vídeos, oscurecer, aspecto de la letra).
+  - **Análisis con IA**: *Separación de pistas* (y descargar el motor) y *Letra*.
+  - **Aplicación**: *Biblioteca* (carpetas de música) y *Actualizaciones*.
+- Cada botón de la app lleva a su sección: **Micrófono y efectos** y **Cola desde el móvil** en el menú lateral (apartado Cantar), **Ver el QR…** en Turnos y **Ajustes de audio…** en el micro.
+- **Botón Micro** en la barra de abajo para encenderlo o apagarlo sin abrir los ajustes (en verde cuando está encendido).
+- El **mezclador** sigue en la canción (pestaña Mezclador o botón de abajo), porque es de cada canción.
+
+![Ajustes: audio y tarjeta](docs/captura_ajustes_audio.png)
+
+![Ajustes: efectos de voz](docs/captura_ajustes_efectos.png)
+
+![Ajustes: modo fiesta, para poner canciones en la cola desde el móvil](docs/captura_ajustes_fiesta.png)
 
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.

@@ -11,11 +11,8 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QDialogButtonBox,
     QFileDialog,
-    QFormLayout,
     QFrame,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -27,12 +24,10 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSlider,
-    QSplitter,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
-    QToolBar,
     QVBoxLayout,
     QWidget,
 )
@@ -44,7 +39,7 @@ from ..jobs import SEPARATE, JobQueue
 from ..updater import UpdateChecker, UpdateDialog
 from .. import __version__
 from ..mic_fx import FxParams
-from ..player import SAME_DEVICE, MultitrackPlayer, host_apis, input_devices, output_devices
+from ..player import MultitrackPlayer
 from ..singing import SingSession
 from .. import transform
 from ..separation import device_description
@@ -53,7 +48,8 @@ from ..profiles import ProfileBook
 from .profiles_dialog import ProfilesDialog
 from .. import party
 from ..bgm import BackgroundMusic
-from .party_panel import PartyBox, PartyDialog
+from .party_panel import PartyBox
+from .settings_window import SettingsWindow
 from .folders import FolderScanner, FoldersDialog, QueuePanel
 from .karaoke_screen import KaraokeWindow
 from .mixer import MixerPanel, StemStrip  # noqa: F401  (StemStrip: compatibilidad)
@@ -113,268 +109,6 @@ class SeekSlider(QSlider):
         super().mouseReleaseEvent(event)
 
 
-class SettingsDialog(QDialog):
-    """Ajustes agrupados por tema: audio, separación de pistas y letra."""
-
-    def __init__(self, settings: config.Settings, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Ajustes")
-        self.setMinimumWidth(560)
-        self.settings = settings
-        layout = QVBoxLayout(self)
-
-        def group(title: str) -> QFormLayout:
-            box = QGroupBox(title)
-            form = QFormLayout(box)
-            form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
-            layout.addWidget(box)
-            return form
-
-        audio = group("Audio")
-        self.api = QComboBox()
-        self.api.addItem("Todas", "")
-        for name in host_apis():
-            label = {"ASIO": "ASIO (menor latencia, recomendado si tu tarjeta lo tiene)",
-                     "Windows WASAPI": "WASAPI (Windows, baja latencia)"}.get(name, name)
-            self.api.addItem(label, name)
-        idx = self.api.findData(settings.audio_api)
-        if idx < 0 and settings.audio_api:
-            self.api.addItem(settings.audio_api, settings.audio_api)
-            idx = self.api.count() - 1
-        self.api.setCurrentIndex(max(0, idx))
-        self.api.currentIndexChanged.connect(self._fill_devices)
-        audio.addRow("Sistema de audio", self.api)
-        self.output = QComboBox()
-        self.pa_pair = QComboBox()
-        self.pa_pair.setToolTip("Canales de la tarjeta donde están los altavoces de la sala")
-        out_row = QHBoxLayout()
-        out_row.addWidget(self.output, 1)
-        out_row.addWidget(QLabel("Canales"))
-        out_row.addWidget(self.pa_pair)
-        audio.addRow("Sala (altavoces)", out_row)
-        self.iem = QComboBox()
-        self.iem.setToolTip("Una segunda mezcla para los cascos o el monitor de quien canta.\n"
-                            "En el mezclador eliges qué pistas van a la sala, a los cascos o a las dos\n"
-                            "(por ejemplo, la voz guía solo en los cascos).")
-        self.iem_pair = QComboBox()
-        self.iem_pair.setToolTip("Canales de la misma tarjeta donde van los cascos")
-        iem_row = QHBoxLayout()
-        iem_row.addWidget(self.iem, 1)
-        iem_row.addWidget(QLabel("Canales"))
-        iem_row.addWidget(self.iem_pair)
-        audio.addRow("Cascos (IEM)", iem_row)
-        for combo, value in ((self.pa_pair, settings.pa_channel), (self.iem_pair, settings.iem_channel)):
-            for c in range(0, 16, 2):
-                combo.addItem(f"{c + 1}-{c + 2}", c)
-            combo.setCurrentIndex(max(0, combo.findData(value)))
-        self.iem.currentIndexChanged.connect(self._iem_changed)
-        self.input = QComboBox()
-        audio.addRow("Entrada (micrófono)", self.input)
-        self.blocksize = QComboBox()
-        self.blocksize.addItem("Automático", 0)
-        for n in (64, 128, 256, 512, 1024, 2048):
-            self.blocksize.addItem(f"{n} muestras", n)
-        self.blocksize.setCurrentIndex(max(0, self.blocksize.findData(settings.audio_blocksize)))
-        self.blocksize.setToolTip("Más pequeño: menos retraso al oírte, pero más carga y riesgo de cortes.\n"
-                                  "Con ASIO, 128 o 256 suele ir bien.")
-        audio.addRow("Tamaño de búfer", self.blocksize)
-        self.rate = QComboBox()
-        self.rate.addItem("La de cada canción", 0)
-        for r in (44100, 48000, 96000):
-            self.rate.addItem(f"{r} Hz", r)
-        self.rate.setCurrentIndex(max(0, self.rate.findData(settings.audio_samplerate)))
-        self.rate.setToolTip("Fíjala si tu tarjeta (sobre todo con ASIO) trabaja a una frecuencia concreta:\n"
-                             "las pistas se convierten al cargarlas.")
-        audio.addRow("Frecuencia", self.rate)
-        self.normalize = QCheckBox("Igualar el volumen de las canciones (todas suenan igual de fuerte)")
-        self.normalize.setToolTip("Cada canción se mide al analizarla (LUFS) y se sube o se baja al reproducirla,\n"
-                                  "para que el micro no quede bajo en unas y alto en otras. Los archivos no se tocan.")
-        self.normalize.setChecked(settings.normalize_loudness)
-        audio.addRow("", self.normalize)
-        self._fill_devices()
-
-        sep = group("Separación de pistas")
-        self.mode = QComboBox()
-        for key, label in config.SEPARATION_MODES.items():
-            self.mode.addItem(label, key)
-        self.mode.setCurrentIndex(max(0, self.mode.findData(settings.separation_mode)))
-        sep.addRow("Voz", self.mode)
-        self.model = QComboBox()
-        for key, label in config.DEMUCS_MODELS.items():
-            self.model.addItem(label, key)
-        self.model.setCurrentIndex(max(0, self.model.findData(settings.demucs_model)))
-        sep.addRow("Batería, bajo y otros", self.model)
-        self.device = QComboBox()
-        for key, label in (("auto", "Automático (GPU si hay)"), ("cuda", "GPU NVIDIA"), ("cpu", "CPU")):
-            self.device.addItem(label, key)
-        self.device.setCurrentIndex(max(0, self.device.findData(settings.device)))
-        sep.addRow("Procesar con", self.device)
-        sep.addRow("", QLabel(device_description(settings.device) if engine_installed()
-                              else "Motor de IA sin descargar"))
-        if not engine_installed():
-            btn = QPushButton("Descargar motor de IA…")
-            btn.clicked.connect(lambda: (self.done(2)))
-            sep.addRow("", btn)
-        note = QLabel("Se aplica a lo que separes a partir de ahora. Para rehacer una canción, "
-                      "usa “Más acciones > Volver a separar pistas”.")
-        note.setObjectName("muted")
-        note.setWordWrap(True)
-        layout.addWidget(note)
-
-        screen = group("Pantalla de karaoke")
-        self.video_mode = QComboBox()
-        for key, label in config.VIDEO_MODES.items():
-            self.video_mode.addItem(label, key)
-        self.video_mode.setCurrentIndex(max(0, self.video_mode.findData(settings.video_mode)))
-        screen.addRow("Fondo", self.video_mode)
-        folder_row = QHBoxLayout()
-        self.video_folder = QLineEdit(settings.video_folder)
-        self.video_folder.setPlaceholderText("Ninguna: fondo animado")
-        self.video_folder.setToolTip("Carpeta con vídeos (MP4, MKV, WEBM…) que se ponen en bucle detrás de la letra")
-        pick = QPushButton("Elegir…")
-        pick.clicked.connect(self._pick_video_folder)
-        folder_row.addWidget(self.video_folder, 1)
-        folder_row.addWidget(pick)
-        screen.addRow("Vídeos de fondo", folder_row)
-        self.video_dim = QSlider(Qt.Horizontal)
-        self.video_dim.setRange(0, 80)
-        self.video_dim.setValue(int(round(settings.video_dim * 100)))
-        self.video_dim.setToolTip("Cuánto se oscurece el vídeo para que la letra se lea bien")
-        screen.addRow("Oscurecer el vídeo", self.video_dim)
-        style_btn = QPushButton("Aspecto de la letra…")
-        style_btn.setToolTip("Tipo de letra, colores, contorno, posición y tamaño (también con la tecla A\n"
-                             "en la pantalla de karaoke)")
-        style_btn.clicked.connect(self._edit_style)
-        screen.addRow("Letra", style_btn)
-
-        singers = group("Cantantes")
-        self.profiles_auto = QCheckBox("Crear un perfil para cada nombre nuevo que se apunte a un turno")
-        self.profiles_auto.setChecked(settings.profiles_auto)
-        self.profile_keys = QCheckBox("Poner el tono preferido de quien canta al empezar su turno")
-        self.profile_keys.setChecked(settings.profile_keys)
-        singers.addRow(self.profiles_auto)
-        singers.addRow(self.profile_keys)
-
-        lyr = group("Letra")
-        self.auto_lyrics = QCheckBox("Buscar y sincronizar la letra al terminar de separar")
-        self.auto_lyrics.setChecked(settings.auto_lyrics)
-        self.search_online = QCheckBox("Buscar la letra en internet (LRCLIB, lyrics.ovh)")
-        self.search_online.setChecked(settings.search_online)
-        self.auto_transcribe = QCheckBox("Si no aparece, transcribirla de la voz con Whisper")
-        self.auto_transcribe.setChecked(settings.auto_transcribe)
-        self.verify_lyrics = QCheckBox("Comprobar la letra con lo que se canta y quedarse con la que cuadra")
-        self.verify_lyrics.setChecked(settings.verify_lyrics)
-        self.whisper = QComboBox()
-        from ..alignment import WHISPER_LABELS
-
-        for key, label in WHISPER_LABELS.items():
-            self.whisper.addItem(label, key)
-        self.whisper.setCurrentIndex(max(0, self.whisper.findData(settings.whisper_model)))
-        for cb in (self.auto_lyrics, self.search_online, self.auto_transcribe, self.verify_lyrics):
-            lyr.addRow(cb)
-        whisper_row = QHBoxLayout()
-        whisper_row.addWidget(QLabel("Reconocer la voz con"))
-        whisper_row.addWidget(self.whisper, 1)
-        lyr.addRow(whisper_row)
-        from ..alignment import ALIGN_MODES
-
-        self.align_mode = QComboBox()
-        for key, label in ALIGN_MODES.items():
-            self.align_mode.addItem(label, key)
-        self.align_mode.setCurrentIndex(max(0, self.align_mode.findData(settings.align_mode)))
-        self.align_mode.setToolTip("Qué modelo coloca cada palabra en su instante. MMS se descarga "
-                                   "la primera vez (1,2 GB). Si una canción sale peor, prueba otro "
-                                   "y vuelve a sincronizarla.")
-        align_row = QHBoxLayout()
-        align_row.addWidget(QLabel("Colocar las palabras con"))
-        align_row.addWidget(self.align_mode, 1)
-        lyr.addRow(align_row)
-
-        buttons = QDialogButtonBox()
-        buttons.addButton("Guardar", QDialogButtonBox.AcceptRole)
-        buttons.addButton("Cancelar", QDialogButtonBox.RejectRole)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def _edit_style(self) -> None:
-        from .lyrics_style_dialog import LyricsStyleDialog
-
-        host = self.parent()
-        karaoke = getattr(host, "karaoke", None)
-        live = karaoke.apply_style if karaoke is not None and karaoke.isVisible() else None
-        dlg = LyricsStyleDialog(self.settings, self, on_change=live)
-        if dlg.exec():
-            dlg.apply()
-            self.settings.save()
-        if karaoke is not None:
-            from ..lyric_style import LyricStyle
-
-            karaoke.canvas.text_scale = float(self.settings.karaoke_text_size or 1.0)
-            karaoke.apply_style(LyricStyle.from_dict(self.settings.lyrics_style))
-
-    def _pick_video_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Carpeta de vídeos de fondo", self.video_folder.text())
-        if folder:
-            self.video_folder.setText(folder)
-
-    def _iem_changed(self) -> None:
-        self.iem_pair.setEnabled(self.iem.currentData() == SAME_DEVICE)
-
-    def _fill_devices(self) -> None:
-        api = self.api.currentData() or ""
-        keep = self.iem.currentData() if self.iem.count() else self.settings.iem_device
-        self.iem.blockSignals(True)
-        self.iem.clear()
-        self.iem.addItem("Sin cascos", "")
-        self.iem.addItem("La misma tarjeta que la sala, otros canales", SAME_DEVICE)
-        for dev in output_devices(api):
-            self.iem.addItem(dev.label, dev.label)
-        idx = self.iem.findData(keep)
-        if idx < 0 and keep:
-            self.iem.addItem(keep, keep)
-            idx = self.iem.count() - 1
-        self.iem.setCurrentIndex(max(0, idx))
-        self.iem.blockSignals(False)
-        self._iem_changed()
-        for combo, devices, current in ((self.output, output_devices(api), self.settings.output_device),
-                                        (self.input, input_devices(api), self.settings.input_device)):
-            keep = combo.currentData() if combo.count() else current
-            combo.clear()
-            combo.addItem("Predeterminada de Windows", "")
-            for dev in devices:
-                combo.addItem(dev.label, dev.label)
-            combo.setCurrentIndex(max(0, combo.findData(keep)))
-
-    def apply(self) -> None:
-        self.settings.audio_api = self.api.currentData() or ""
-        self.settings.output_device = self.output.currentData()
-        if self.input.currentData() != self.settings.input_device:
-            self.settings.input_channel = 0
-        self.settings.input_device = self.input.currentData()
-        self.settings.audio_blocksize = int(self.blocksize.currentData() or 0)
-        self.settings.audio_samplerate = int(self.rate.currentData() or 0)
-        self.settings.normalize_loudness = self.normalize.isChecked()
-        self.settings.pa_channel = int(self.pa_pair.currentData() or 0)
-        self.settings.iem_device = self.iem.currentData() or ""
-        self.settings.iem_channel = int(self.iem_pair.currentData() or 0)
-        self.settings.separation_mode = self.mode.currentData()
-        self.settings.demucs_model = self.model.currentData()
-        self.settings.device = self.device.currentData()
-        self.settings.auto_lyrics = self.auto_lyrics.isChecked()
-        self.settings.search_online = self.search_online.isChecked()
-        self.settings.auto_transcribe = self.auto_transcribe.isChecked()
-        self.settings.verify_lyrics = self.verify_lyrics.isChecked()
-        self.settings.whisper_model = self.whisper.currentData()
-        self.settings.align_mode = self.align_mode.currentData()
-        self.settings.video_mode = self.video_mode.currentData()
-        self.settings.video_folder = self.video_folder.text().strip()
-        self.settings.video_dim = self.video_dim.value() / 100.0
-        self.settings.profiles_auto = self.profiles_auto.isChecked()
-        self.settings.profile_keys = self.profile_keys.isChecked()
-        self.settings.save()
-
-
 class MainWindow(QMainWindow):
     COLS = ["Título", "Artista", "Duración", "Pistas", "Letra"]
     _engine_text = Signal(str)  # descripción de la GPU, calculada en segundo plano
@@ -422,7 +156,8 @@ class MainWindow(QMainWindow):
         self._party_qr_cache: tuple[str, list] | None = None
         self._party_labels: dict[int, str] = {}
         self._party_ticks = 0
-        self._party_dialog: PartyDialog | None = None
+        self._party_dialog = None  # sección «Modo fiesta» de Ajustes, cuando ya existe
+        self.settings_window: SettingsWindow | None = None
         self.bgm = BackgroundMusic(self.player, settings,
                                    sources=lambda: [s.original_path for s in self.library.all_songs()])
         self.karaoke: KaraokeWindow | None = None
@@ -500,7 +235,8 @@ class MainWindow(QMainWindow):
         self.act_cancel = action("Quitar de la cola", self.cancel_selected,
                                  "Cancela lo que se esté haciendo con las canciones seleccionadas")
         self.act_delete = action("Borrar de la biblioteca…", self.delete_selected, "", QKeySequence.Delete)
-        self.act_settings = action("Ajustes", self.open_settings, "", QKeySequence.Preferences)
+        self.act_settings = action("Ajustes", lambda: self.open_settings(), "Todos los ajustes, por secciones",
+                                   QKeySequence.Preferences)
         self.act_karaoke = action("Pantalla de karaoke", self.open_karaoke,
                                   "Abre la letra en grande en otra ventana (llévala a la tele con P)",
                                   QKeySequence("Ctrl+K"))
@@ -518,6 +254,15 @@ class MainWindow(QMainWindow):
         b.setCursor(Qt.PointingHandCursor)
         if tip:
             b.setToolTip(tip)
+        return b
+
+    def _side_link(self, text: str, slot, tip: str = "") -> QPushButton:
+        b = QPushButton(text)
+        b.setObjectName("sideLink")
+        b.setCursor(Qt.PointingHandCursor)
+        if tip:
+            b.setToolTip(tip)
+        b.clicked.connect(slot)
         return b
 
     def _build_sidebar(self) -> QWidget:
@@ -552,9 +297,14 @@ class MainWindow(QMainWindow):
         section = QLabel("CANTAR")
         section.setObjectName("sectionLabel")
         v.addWidget(section)
-        self.nav_mic = self._nav_button("Micrófono", "Micrófono con efectos, guía de tono y puntuación")
-        self.nav_group.addButton(self.nav_mic, 3)
+        # El micro y el modo fiesta viven en Ajustes (0.15); estos accesos abren su sección directamente
+        self.nav_mic = self._side_link("Micrófono y efectos", lambda: self.open_settings("micro"),
+                                       "Micrófono, efectos de voz, guía de tono y puntuación")
+        self.nav_party = self._side_link("Cola desde el móvil", lambda: self.open_settings("fiesta"),
+                                         "Modo fiesta: tus amigos ponen canciones en la cola desde su móvil "
+                                         "escaneando un código QR")
         v.addWidget(self.nav_mic)
+        v.addWidget(self.nav_party)
 
         v.addSpacing(18)
         section = QLabel("AÑADIR MÚSICA")
@@ -789,8 +539,15 @@ class MainWindow(QMainWindow):
         self.btn_karaoke.setObjectName("primary")
         self.btn_karaoke.setToolTip("Letra en grande en otra ventana, para la tele o un segundo monitor (Ctrl+K)")
         self.btn_karaoke.clicked.connect(self.open_karaoke)
+        self.btn_mic = QPushButton("Micro")
+        self.btn_mic.setObjectName("micButton")
+        self.btn_mic.setCheckable(True)
+        self.btn_mic.setToolTip("Encender o apagar el micrófono (Ctrl+M en el karaoke). "
+                                "Sus ajustes y efectos están en Ajustes > Micrófono")
+        self.btn_mic.toggled.connect(self.set_mic_enabled)
         h.addWidget(voice)
         h.addWidget(self.voice_slider)
+        h.addWidget(self.btn_mic)
         h.addWidget(self.btn_mixer)
         h.addWidget(self.btn_karaoke)
         return bar
@@ -814,9 +571,8 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self._build_song_page())
         self.mic_panel = MicPanel(self.player, self.settings)
         self.mic_panel.mic_toggled.connect(self.set_mic_enabled)
-        self.mic_panel.settings_requested.connect(self.open_settings)
-        self.mic_panel.audio_changed.connect(self._device_changed)
-        self.pages.addWidget(self.mic_panel)
+        self.mic_panel.settings_requested.connect(lambda: self.open_settings("audio"))
+        self.mic_panel.audio_changed.connect(self._mic_panel_audio_changed)
         main.addWidget(self.pages, 1)
 
         queue_box = QFrame()
@@ -895,9 +651,9 @@ class MainWindow(QMainWindow):
     def show_page(self, index: int) -> None:
         if index == self.PAGE_SONG:
             self.pages.setCurrentIndex(1)
-        elif index == self.PAGE_MIC:
-            self.pages.setCurrentIndex(2)
-            self.mic_panel.sync_state()
+        elif index == self.PAGE_MIC:  # el micro está en Ajustes desde la 0.15
+            self.open_settings("micro")
+            return
         else:
             self.pages.setCurrentIndex(0)
             self.set_library_view("ready" if index == self.PAGE_READY else "todo")
@@ -1315,24 +1071,36 @@ class MainWindow(QMainWindow):
         self.turns_panel.refresh()
         self.refresh()
 
-    def open_settings(self) -> None:
-        dlg = SettingsDialog(self.settings, self)
-        result = dlg.exec()
-        if result == 2:
-            self.offer_engine_install()
-        elif result:
-            s = self.settings
-            def audio_key():
-                return (s.output_device, s.input_device, s.audio_blocksize, s.audio_samplerate,
-                        s.pa_channel, s.iem_device, s.iem_channel)
-            old = audio_key()
-            dlg.apply()
-            self._update_engine_status()
-            if audio_key() != old:
-                self._device_changed()
-            self.mixer_box.sync_routes()
-            self.mic_panel.refresh_devices()
-            self.apply_loudness()
+    def open_settings(self, section: str = "") -> SettingsWindow:
+        """Abre la ventana de Ajustes (una sola, no bloquea la app) en la sección pedida."""
+        if self.settings_window is None:
+            self.settings_window = SettingsWindow(self.settings, host=self)
+            self._party_dialog = self.settings_window.pages.get("fiesta")
+        w = self.settings_window
+        if section:
+            w.show_section(section)
+        w.show()
+        w.raise_()
+        w.activateWindow()
+        return w
+
+    def audio_key(self) -> tuple:
+        s = self.settings
+        return (s.output_device, s.input_device, s.audio_blocksize, s.audio_samplerate,
+                s.pa_channel, s.iem_device, s.iem_channel)
+
+    def audio_settings_changed(self, old_key: tuple | None = None) -> None:
+        """Ajustes > Audio cambió: reabrir la tarjeta solo si hace falta."""
+        if old_key is None or self.audio_key() != old_key:
+            self._device_changed()
+        self.mixer_box.sync_routes()
+        self.mic_panel.refresh_devices()
+        self.apply_loudness()
+
+    def _mic_panel_audio_changed(self) -> None:
+        self._device_changed()
+        if self.settings_window is not None:
+            self.settings_window.sync_audio_from_settings()
 
     # ---- actualizaciones --------------------------------------------------
     def check_updates(self, manual: bool = False) -> None:
@@ -1382,8 +1150,8 @@ class MainWindow(QMainWindow):
                              name="karaoke-gpu", daemon=True).start()
             return
         else:
-            text = "Falta el motor de IA: ve a Ajustes > Descargar motor de IA"
-            self.engine_label.setText("Falta el motor de IA\n(Ajustes > Descargar)")
+            text = "Falta el motor de IA: ve a Ajustes > Separación de pistas"
+            self.engine_label.setText("Falta el motor de IA\n(Ajustes > Separación de pistas)")
         self.engine_label.setToolTip(text)
 
     def _show_engine_text(self, text: str) -> None:
@@ -1569,6 +1337,10 @@ class MainWindow(QMainWindow):
         self.settings.mic_enabled = self.player.mic_enabled
         self.settings.save()
         self.mic_panel.sync_state()
+        self.btn_mic.blockSignals(True)
+        self.btn_mic.setChecked(self.player.mic_enabled)
+        self.btn_mic.setText("Micro encendido" if self.player.mic_enabled else "Micro")
+        self.btn_mic.blockSignals(False)
         return self.player.mic_enabled
 
     def apply_loudness(self, song: lib.Song | None = None) -> None:
@@ -1624,7 +1396,7 @@ class MainWindow(QMainWindow):
         self.singing.set_song(self.loaded_song(), self.now_singer)
         self.singing.update()
         self._record_history()
-        if self.pages.currentWidget() is self.mic_panel:
+        if self.settings_window is not None and self.settings_window.mic_visible():
             self.mic_panel.set_song_key(self.singing.song_key)
             self.mic_panel.tick()
         if self.player.length:
@@ -2043,23 +1815,15 @@ class MainWindow(QMainWindow):
         s.party_enabled = on
         s.save()
         self.party_box.set_state(on, self.party_url())
-        if self._party_dialog is not None and self._party_dialog.isVisible():
-            self._party_dialog.on.blockSignals(True)
-            self._party_dialog.on.setChecked(on)
-            self._party_dialog.on.blockSignals(False)
+        if self._party_dialog is not None:
             self._party_dialog.refresh()
         if on:
             self.statusBar().showMessage(f"Modo fiesta: los móviles entran en {self.party_url()}", 10000)
 
-    def open_party_dialog(self) -> None:
-        if self._party_dialog is None:
-            self._party_dialog = PartyDialog(self)
-        self._party_dialog.on.blockSignals(True)
-        self._party_dialog.on.setChecked(self.party_running())
-        self._party_dialog.on.blockSignals(False)
-        self._party_dialog.refresh()
-        self._party_dialog.show()
-        self._party_dialog.raise_()
+    def open_party_dialog(self):
+        """QR en grande y opciones del modo fiesta: Ajustes > Modo fiesta."""
+        self.open_settings("fiesta")
+        return self._party_dialog
 
     def party_settings_changed(self) -> None:
         self._publish_party()
