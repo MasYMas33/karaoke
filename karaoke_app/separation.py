@@ -182,9 +182,16 @@ def _run_roformer(audio_path: Path, model_file: str, on_step, check_cancel,
         original = mdxc.tqdm
         mdxc.tqdm = fake_tqdm
         try:
+            stems = None
             if in_memory and hasattr(sep, "separate_numpy"):
                 data, sr_in = load_audio(audio_path)
-                stems = sep.separate_numpy(to_stereo(data), int(sr_in))
+                try:
+                    stems = sep.separate_numpy(to_stereo(data), int(sr_in))
+                except ImportError as exc:
+                    # separate_numpy importa los separadores ONNX (paquete onnx), que la app
+                    # instalada no lleva: entonces se hace como siempre, con archivos
+                    print("RoFormer en memoria no disponible:", exc)
+            if stems is not None:
                 vocal_keys = [k for k in stems if "vocal" in k.lower()]
                 other_keys = [k for k in stems if k not in vocal_keys]
                 if not vocal_keys or not other_keys:
