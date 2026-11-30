@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QKeySequence
+from PySide6.QtGui import QAction, QColor, QImage, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -49,6 +49,8 @@ from ..singing import SingSession
 from .. import transform
 from ..separation import device_description
 from ..turns import TurnQueue
+from ..profiles import ProfileBook
+from .profiles_dialog import ProfilesDialog
 from .. import party
 from ..bgm import BackgroundMusic
 from .party_panel import PartyBox, PartyDialog
@@ -239,6 +241,19 @@ class SettingsDialog(QDialog):
         self.video_dim.setValue(int(round(settings.video_dim * 100)))
         self.video_dim.setToolTip("Cuánto se oscurece el vídeo para que la letra se lea bien")
         screen.addRow("Oscurecer el vídeo", self.video_dim)
+        style_btn = QPushButton("Aspecto de la letra…")
+        style_btn.setToolTip("Tipo de letra, colores, contorno, posición y tamaño (también con la tecla A\n"
+                             "en la pantalla de karaoke)")
+        style_btn.clicked.connect(self._edit_style)
+        screen.addRow("Letra", style_btn)
+
+        singers = group("Cantantes")
+        self.profiles_auto = QCheckBox("Crear un perfil para cada nombre nuevo que se apunte a un turno")
+        self.profiles_auto.setChecked(settings.profiles_auto)
+        self.profile_keys = QCheckBox("Poner el tono preferido de quien canta al empezar su turno")
+        self.profile_keys.setChecked(settings.profile_keys)
+        singers.addRow(self.profiles_auto)
+        singers.addRow(self.profile_keys)
 
         lyr = group("Letra")
         self.auto_lyrics = QCheckBox("Buscar y sincronizar la letra al terminar de separar")
@@ -281,6 +296,22 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _edit_style(self) -> None:
+        from .lyrics_style_dialog import LyricsStyleDialog
+
+        host = self.parent()
+        karaoke = getattr(host, "karaoke", None)
+        live = karaoke.apply_style if karaoke is not None and karaoke.isVisible() else None
+        dlg = LyricsStyleDialog(self.settings, self, on_change=live)
+        if dlg.exec():
+            dlg.apply()
+            self.settings.save()
+        if karaoke is not None:
+            from ..lyric_style import LyricStyle
+
+            karaoke.canvas.text_scale = float(self.settings.karaoke_text_size or 1.0)
+            karaoke.apply_style(LyricStyle.from_dict(self.settings.lyrics_style))
 
     def _pick_video_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Carpeta de vídeos de fondo", self.video_folder.text())
@@ -339,6 +370,8 @@ class SettingsDialog(QDialog):
         self.settings.video_mode = self.video_mode.currentData()
         self.settings.video_folder = self.video_folder.text().strip()
         self.settings.video_dim = self.video_dim.value() / 100.0
+        self.settings.profiles_auto = self.profiles_auto.isChecked()
+        self.settings.profile_keys = self.profile_keys.isChecked()
         self.settings.save()
 
 
@@ -378,6 +411,11 @@ class MainWindow(QMainWindow):
         self.lyrics_version = 0                    # sube cada vez que cambia una letra
         self.turns = TurnQueue()
         self.now_singer = ""
+        # Perfiles de cantante (0.13)
+        self.profiles = ProfileBook()
+        self.profiles.bootstrap(self.singing.book.items, list(self.turns.singers))
+        self._avatars: dict = {}            # nombre -> (emoji, color, QImage) para la tele
+        self._history_done: int | None = None  # canción cuyo turno ya se apuntó en el historial
         # Modo fiesta y música entre turnos (0.12)
         self.party_state = party.PartyState()
         self.party_server: party.PartyServer | None = None
@@ -821,7 +859,8 @@ class MainWindow(QMainWindow):
         self.info_panel.video_choose.connect(lambda: self.choose_video(self.info_panel.song))
         self.info_panel.video_offset.connect(lambda: self.ask_video_offset(self.info_panel.song))
         self.info_panel.video_remove.connect(lambda: self.remove_video(self.info_panel.song))
-        self.turns_panel = TurnsPanel(self.library, self.turns)
+        self.turns_panel = TurnsPanel(self.library, self.turns, avatar=self.avatar_emoji)
+        self.turns_panel.profiles_requested.connect(self.open_profiles)
         self.turns_panel.start_requested.connect(self.start_next_turn)
         self.turns_panel.add_requested.connect(self.add_turns_selected)
         self.turns_panel.changed.connect(self._turns_changed)
@@ -1272,6 +1311,7 @@ class MainWindow(QMainWindow):
             if sid != self.jobs.current:
                 self.library.delete(sid)
         self.turns.drop_songs(ids)
+        self.profiles.drop_songs(ids)
         self.turns_panel.refresh()
         self.refresh()
 
@@ -1583,6 +1623,7 @@ class MainWindow(QMainWindow):
         self.bgm.update(between)
         self.singing.set_song(self.loaded_song(), self.now_singer)
         self.singing.update()
+        self._record_history()
         if self.pages.currentWidget() is self.mic_panel:
             self.mic_panel.set_song_key(self.singing.song_key)
             self.mic_panel.tick()
@@ -1636,7 +1677,14 @@ class MainWindow(QMainWindow):
             return "No disponible"
         self.transformer.request(self._tone_song_key(), self.player.original_tracks,
                                  self.player.samplerate, tempo, semitones)
-        if save and self.loaded_id is not None:
+        prof = self.singer_profile()
+        if save and self.loaded_id is not None and prof is not None and self.settings.profile_keys:
+            # Canta alguien con perfil: el tono se le recuerda a esa persona para esta canción
+            # (la canción sigue con el suyo para los demás); la velocidad sí es de la canción.
+            prof.set_song_key(self.loaded_id, semitones)
+            self.profiles.save()
+            self.library.update(self.loaded_id, tempo=tempo)
+        elif save and self.loaded_id is not None:
             self.library.update(self.loaded_id, tempo=tempo, key_shift=semitones)
         self._poll_tone()
         return transform.describe(tempo, semitones)
@@ -1785,6 +1833,8 @@ class MainWindow(QMainWindow):
             return False
         self.now_singer = singer
         self._singer_song = song.id if singer else None
+        self._history_done = None
+        self._apply_singer_key(song)
         self.turns_panel.set_now(f"Ahora canta {singer}: {song.display_name}" if singer
                                  else f"Sonando: {song.display_name}")
         self._update_detail()
@@ -1804,7 +1854,8 @@ class MainWindow(QMainWindow):
         self.play_song(ids[0])
 
     def ask_singer(self, title: str) -> tuple[str, bool]:
-        names = list(self.turns.singers)
+        names = self.profiles.names()
+        names += [n for n in self.turns.singers if self.profiles.find(n) is None]
         dlg = QInputDialog(self)
         dlg.setWindowTitle("Añadir a turnos")
         dlg.setLabelText(f"¿Quién canta {title}?\n(puedes dejarlo vacío)")
@@ -1826,6 +1877,7 @@ class MainWindow(QMainWindow):
         singer, ok = self.ask_singer(what)
         if not ok:
             return
+        singer = self.singer_name(singer)
         for sid in ids:
             self.turns.add(sid, singer)
         self._turns_changed()
@@ -1833,6 +1885,93 @@ class MainWindow(QMainWindow):
         self.show_side(self.SIDE_TURNS)
         self.statusBar().showMessage(
             f"Añadido a los turnos{(' para ' + singer) if singer else ''}: {len(self.turns)} en la lista.", 6000)
+
+    # ---- perfiles de cantante (0.13) ------------------------------------------------
+    def singer_name(self, name: str, guest: str = "") -> str:
+        """Nombre con el que queda apuntado: el de su perfil («lucia» -> «Lucía»), creándolo si hace falta."""
+        name = " ".join(str(name or "").split())
+        if not name:
+            return ""
+        prof = self.profiles.resolve(name, guest, create=bool(self.settings.profiles_auto))
+        if prof is not None:
+            self._avatars.pop(prof.name, None)
+            return prof.name
+        return name
+
+    def singer_profile(self):
+        return self.profiles.find(self.now_singer) if self.now_singer else None
+
+    def avatar_emoji(self, name: str) -> str:
+        prof = self.profiles.find(name) if name else None
+        return prof.avatar if prof is not None else ""
+
+    def avatar(self, name: str):
+        """(emoji, color, foto o None) del perfil de `name` para la tele; None si no tiene perfil."""
+        if name in self._avatars:
+            return self._avatars[name]
+        prof = self.profiles.find(name) if name else None
+        info = None
+        if prof is not None:
+            path = self.profiles.photo_path(prof)
+            photo = QImage(str(path)) if path is not None else None
+            info = (prof.avatar, prof.color, photo if photo is not None and not photo.isNull() else None)
+        if len(self._avatars) > 100:
+            self._avatars.clear()
+        self._avatars[name] = info
+        return info
+
+    def _apply_singer_key(self, song) -> None:
+        """Al empezar un turno: el tono preferido de quien canta (si tiene uno para esta canción)."""
+        prof = self.singer_profile()
+        if prof is None or not self.settings.profile_keys:
+            return
+        semis = prof.key_for(song.id)
+        tempo, current = self.tone_target()
+        if semis is None or semis == current:
+            return
+        msg = self.set_tone(tempo, semis, save=False)
+        if self.karaoke is not None and self.karaoke.isVisible():
+            self.karaoke.show_osd(f"Tono de {prof.name}: {msg}", 2.5)
+
+    def _record_history(self) -> None:
+        """Al acabar una canción con alguien cantando: se apunta en su perfil (con su nota, si la hubo)."""
+        p = self.player
+        finished = bool(p.length) and p.position >= p.length and not p.playing
+        sid = self.loaded_id
+        if not finished or sid is None or self._history_done == sid:
+            return
+        self._history_done = sid
+        semis = int(p.semitones)
+        scored = {}
+        for res in self.singing.results or []:
+            if res.singer:
+                scored[res.singer] = res.rating.score
+        names = list(scored) or ([self.now_singer] if self.now_singer else [])
+        for name in names:
+            if self.profiles.record(name, sid, scored.get(name), semis) is not None:
+                self._avatars.pop(name, None)
+
+    def open_profiles(self) -> None:
+        dlg = ProfilesDialog(self.profiles, song_label=self.song_label, parent=self, select=self.now_singer)
+        dlg.changed.connect(self._profiles_changed)
+        dlg.exec()
+        self._profiles_changed()
+
+    def _profiles_changed(self) -> None:
+        self._avatars.clear()
+        self.turns_panel.refresh()
+        self._publish_party()
+
+    def set_mic_monitor(self, on: bool) -> None:
+        """Oírse o no por los altavoces (tecla R de la pantalla de karaoke)."""
+        self.player.mic_monitor = bool(on)
+        self.settings.mic_monitor = bool(on)
+        self.settings.save()
+        box = getattr(self.mic_panel, "monitor", None)
+        if box is not None:
+            box.blockSignals(True)
+            box.setChecked(bool(on))
+            box.blockSignals(False)
 
     def start_next_turn(self) -> None:
         while True:
@@ -1949,10 +2088,15 @@ class MainWindow(QMainWindow):
         song = self.loaded_song()
         now = ({"cantante": self.now_singer, "cancion": self._party_label(song.id)}
                if song is not None and self.player.playing else None)
-        turns = [{"uid": t.uid, "cantante": t.singer, "cancion": self._party_label(t.song_id), "guest": t.guest}
-                 for t in self.turns.turns]
+        turns = [{"uid": t.uid, "cantante": t.singer, "cancion": self._party_label(t.song_id), "guest": t.guest,
+                  "avatar": self.avatar_emoji(t.singer)} for t in self.turns.turns]
+        if now is not None:
+            now["avatar"] = self.avatar_emoji(self.now_singer)
         s = self.settings
-        self.party_state.publish(now, turns, open_=bool(s.party_open), max_per_guest=int(s.party_max_turns))
+        singers = [{"nombre": p.name, "avatar": p.avatar, "guests": list(p.guests)}
+                   for p in (self.profiles.find(n) for n in self.profiles.names()[:40])]
+        self.party_state.publish(now, turns, open_=bool(s.party_open), max_per_guest=int(s.party_max_turns),
+                                 singers=singers)
 
     def _party_tick(self) -> None:
         if not self.party_running():
@@ -1960,6 +2104,7 @@ class MainWindow(QMainWindow):
         changed = False
         for req in self.party_state.take_requests():
             if req.kind == "add" and self.library.get(req.song_id) is not None:
+                req.singer = self.singer_name(req.singer, req.guest)
                 self.turns.add(req.song_id, req.singer, guest=req.guest)
                 self.statusBar().showMessage(f"Desde el móvil: {req.singer} se apunta a "
                                              f"{self._party_label(req.song_id)}", 8000)

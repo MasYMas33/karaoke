@@ -150,5 +150,15 @@ class ScoreBook:
         mine = [i for i in self.items if i.get("song_id") == song_id]
         return max(mine, key=lambda i: i.get("score", 0)) if mine else None
 
+    def best_for(self, song_id: int, singer: str) -> dict | None:
+        """Récord personal de `singer` en una canción (sin mirar mayúsculas ni tildes)."""
+        from .profiles import fold
+
+        key = fold(singer)
+        if not key:
+            return None
+        mine = [i for i in self.items if i.get("song_id") == song_id and fold(i.get("singer", "")) == key]
+        return max(mine, key=lambda i: i.get("score", 0)) if mine else None
+
     def top(self, n: int = 10) -> list[dict]:
         return sorted(self.items, key=lambda i: -i.get("score", 0))[:n]

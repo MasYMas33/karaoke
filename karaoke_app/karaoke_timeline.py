@@ -21,6 +21,10 @@ COUNTDOWN_GAP = 4.0     # hueco mínimo sin cantar para que haya cuenta atrás
 INSTRUMENTAL_GAP = 9.0  # hueco mínimo para mostrar "Instrumental"
 HOLD = 0.4              # la línea recién cantada sigue un momento en pantalla
 OUTRO_AFTER = 2.5       # segundos tras la última línea para pasar a la pantalla final
+LINE_LEAD_IN = 1.5      # al repetir o saltar a una línea, se entra este tiempo antes
+SKIP_LEAD_IN = 3.0      # al saltar la intro o una parte instrumental, se llega este tiempo antes
+STEP_RESTART = 2.0      # «línea anterior» con la actual ya empezada hace más: vuelve a su principio
+SKIP_HINT_MIN = 6.0     # solo se avisa de «S para saltar» si se ahorran al menos estos segundos
 
 INTRO, LINES, INSTRUMENTAL, OUTRO, NO_LYRICS, UNSYNCED = (
     "intro", "lines", "instrumental", "outro", "nolyrics", "unsynced")
@@ -161,3 +165,63 @@ class Timeline:
         if not self.timed:
             return None
         return self.ends[self.timed[-1]] - t
+
+    # ---- saltar y repetir (0.13) ------------------------------------------------
+    def current_line(self, t: float) -> int | None:
+        """Última línea que ya ha empezado (o la primera, si aún no ha empezado ninguna)."""
+        if not self.timed:
+            return None
+        cur = self.timed[0]
+        for i in self.timed:
+            if self.starts[i] <= t:
+                cur = i
+            else:
+                break
+        return cur
+
+    def line_seek(self, index: int) -> float:
+        """Instante al que saltar para cantar la línea `index` (un poco antes, para entrar)."""
+        return max(0.0, self.starts[index] - LINE_LEAD_IN)
+
+    def repeat_target(self, t: float) -> float | None:
+        """«Volver a cantar esta línea»: la que suena, o la que se acaba de cantar."""
+        cur = self.current_line(t)
+        return None if cur is None else self.line_seek(cur)
+
+    def step_target(self, t: float, delta: int) -> float | None:
+        """Línea anterior (−1) o siguiente (+1). Si la actual lleva un rato, «anterior» es su principio."""
+        cur = self.current_line(t)
+        if cur is None:
+            return None
+        pos = self.timed.index(cur)
+        if delta < 0 and t > self.starts[cur] and t - self.starts[cur] > STEP_RESTART:
+            return self.line_seek(cur)
+        if delta > 0 and t < self.starts[cur]:  # antes de la primera línea: la primera
+            return self.line_seek(cur)
+        pos = max(0, min(len(self.timed) - 1, pos + (1 if delta > 0 else -1)))
+        return self.line_seek(self.timed[pos])
+
+    def skip_target(self, t: float, duration: float) -> float | None:
+        """Saltar la intro, una parte instrumental larga o el final. None si no hay nada que saltar."""
+        if not self.timed:
+            return None
+        st = self.state(t)
+        if st.phase in (INTRO, INSTRUMENTAL) and st.next_line is not None:
+            target = self.starts[st.next_line] - SKIP_LEAD_IN
+            return target if target > t + 1.0 else None
+        last_end = self.ends[self.timed[-1]]
+        if t >= last_end + HOLD and duration > t + 1.0:  # tras la última línea: al final
+            return duration
+        return None
+
+    def skip_label(self, t: float, duration: float) -> str:
+        """Qué haría la tecla S ahora («Saltar la intro»…), o vacío si no hay nada que saltar."""
+        target = self.skip_target(t, duration)
+        if target is None or target - t < SKIP_HINT_MIN:
+            return ""
+        st = self.state(t)
+        if st.phase == INTRO:
+            return "Saltar la intro"
+        if st.phase == INSTRUMENTAL:
+            return "Saltar la parte instrumental"
+        return "Saltar el final"

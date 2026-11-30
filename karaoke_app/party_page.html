@@ -51,6 +51,11 @@
   #toast.ok { border-color: var(--ok); }
   #toast.err { border-color: var(--warn); }
   .hidden { display: none !important; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .chips:empty { display: none; }
+  .chip { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 999px;
+    padding: 8px 14px; min-height: 44px; font-weight: 500; }
+  .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
   @media (prefers-reduced-motion: no-preference) { #toast { transition: opacity .2s; } }
 </style>
 </head>
@@ -65,6 +70,7 @@
   <section id="tabBuscar">
     <label for="name">Tu nombre</label>
     <input id="name" maxlength="24" autocomplete="nickname" placeholder="Ej.: Lucía">
+    <div id="singers" class="chips" role="group" aria-label="O toca tu nombre si ya has cantado"></div>
     <label for="q">Busca una canción</label>
     <input id="q" type="search" autocomplete="off" placeholder="Título o artista">
     <ul id="results"></ul>
@@ -95,7 +101,35 @@ function randomId() {
 let guest = store.get("karaoke-invitado");
 if (!guest) { guest = randomId(); store.set("karaoke-invitado", guest); }
 $("name").value = store.get("karaoke-nombre");
-$("name").addEventListener("input", () => store.set("karaoke-nombre", $("name").value.trim()));
+$("name").addEventListener("input", () => { store.set("karaoke-nombre", $("name").value.trim()); markChips(); });
+
+// ---- cantantes que ya existen (perfiles): se eligen con un toque ----
+let singersKey = "";
+function fold(s) { return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim(); }
+function markChips() {
+  const cur = fold($("name").value);
+  for (const b of $("singers").children) b.setAttribute("aria-pressed", String(fold(b.dataset.name) === cur));
+}
+function showSingers(list) {
+  const key = JSON.stringify(list || []);
+  if (key === singersKey) return;
+  singersKey = key;
+  $("singers").replaceChildren(...(list || []).slice(0, 12).map((p) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip";
+    b.dataset.name = p.nombre;
+    b.textContent = (p.avatar ? p.avatar + " " : "") + p.nombre;
+    b.addEventListener("click", () => {
+      $("name").value = p.nombre;
+      store.set("karaoke-nombre", p.nombre);
+      markChips();
+    });
+    return b;
+  }));
+  markChips();
+}
+function who(name, avatar) { return (avatar ? avatar + " " : "") + (name || "Sin nombre"); }
 
 let toastTimer = 0;
 function toast(text, ok) {
@@ -205,8 +239,9 @@ async function refresh() {
     data = await api("/api/estado?invitado=" + guest);
   } catch (e) { return; }
   const now = data.ahora;
-  $("nowText").textContent = now ? (now.cantante ? now.cantante + " · " : "") + now.cancion
+  $("nowText").textContent = now ? (now.cantante ? who(now.cantante, now.avatar) + " · " : "") + now.cancion
                                  : "Nadie está cantando todavía";
+  showSingers(data.cantantes);
   if (isOpen !== data.abierto) {
     isOpen = data.abierto;
     lastQuery = null; search();
@@ -228,7 +263,7 @@ async function refresh() {
       b.setAttribute("aria-label", "Quitar mi turno de " + t.cancion);
       b.addEventListener("click", () => removeTurn(t.uid));
     }
-    const li = row(t.cantante || "Sin nombre", t.cancion, b, t.mio ? "mine" : "");
+    const li = row(who(t.cantante, t.avatar), t.cancion, b, t.mio ? "mine" : "");
     const n = document.createElement("div"); n.className = "num"; n.textContent = i + 1;
     li.prepend(n);
     return li;

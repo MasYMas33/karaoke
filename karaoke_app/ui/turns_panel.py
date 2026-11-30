@@ -21,11 +21,13 @@ class TurnsPanel(QWidget):
     start_requested = Signal()  # cantar el primer turno
     add_requested = Signal()    # añadir la canción elegida
     changed = Signal()
+    profiles_requested = Signal()  # abrir «Cantantes» (0.13)
 
-    def __init__(self, library: lib.Library, turns: TurnQueue, parent=None):
+    def __init__(self, library: lib.Library, turns: TurnQueue, parent=None, avatar=None):
         super().__init__(parent)
         self.library = library
         self.turns = turns
+        self.avatar = avatar or (lambda _name: "")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 0)
         layout.setSpacing(8)
@@ -73,6 +75,10 @@ class TurnsPanel(QWidget):
             b.setStyleSheet("padding: 6px 8px;")
             row.addWidget(b)
         layout.addLayout(row)
+        self.btn_profiles = QPushButton("Cantantes…")
+        self.btn_profiles.setToolTip("Perfiles de cantante: avatar, tono preferido, historial y récords")
+        self.btn_profiles.clicked.connect(self.profiles_requested)
+        layout.addWidget(self.btn_profiles)
         hint = QLabel("Arrastra los turnos para cambiar el orden.")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
@@ -99,7 +105,8 @@ class TurnsPanel(QWidget):
             warn = ""
             if song and not (song.has_stems() and song.lyrics_status == lib.LYR_SYNCED):
                 warn = "\n   ⚠ sin analizar del todo" if not song.has_stems() else "\n   ⚠ letra sin sincronizar"
-            who = (turn.singer or "Sin nombre") + ("  📱" if turn.guest else "")
+            face = self.avatar(turn.singer) if turn.singer else ""
+            who = (f"{face} " if face else "") + (turn.singer or "Sin nombre") + ("  📱" if turn.guest else "")
             item = QListWidgetItem(f"{i + 1}. {who}\n   {name}{warn}")
             item.setData(Qt.UserRole, i)
             item.setToolTip(f"{who} canta {name}")
