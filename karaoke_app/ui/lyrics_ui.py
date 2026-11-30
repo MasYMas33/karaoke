@@ -159,6 +159,39 @@ class _SearchWorker(QObject):
         threading.Thread(target=work, daemon=True).start()
 
 
+class _AlignWorker(QObject):
+    """Trabajos de IA del editor de tiempos, fuera del hilo de la interfaz."""
+    activity = Signal(object)             # actividad de la voz (para avisar de palabras en silencio)
+    aligned = Signal(object, object, str)  # letra realineada (o None), confianza, error
+
+    def load_activity(self, vocals_path) -> None:
+        def work():
+            try:
+                from .. import alignment
+
+                self.activity.emit(alignment.vocal_activity(alignment.load_vocals_16k(vocals_path)))
+            except Exception as exc:  # noqa: BLE001 - sin la voz solo se pierde ese aviso
+                print("Editor de tiempos: no se pudo leer la voz:", exc)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def realign(self, vocals_path, lyrics: Lyrics, lines: list[int], start: float, end: float) -> None:
+        def work():
+            try:
+                from .. import alignment
+                from ..config import Settings
+
+                st = Settings.load()
+                score = alignment.realign_lines(vocals_path, lyrics, lines, start, end,
+                                                device_pref=st.device,
+                                                align_mode=getattr(st, "align_mode", "auto"))
+                self.aligned.emit(lyrics if score is not None else None, score, "")
+            except Exception as exc:  # noqa: BLE001
+                self.aligned.emit(None, None, str(exc))
+
+        threading.Thread(target=work, daemon=True).start()
+
+
 class LyricsSearchDialog(QDialog):
     """Busca la letra en LRCLIB y lyrics.ovh y deja elegir el resultado."""
 
@@ -324,6 +357,10 @@ class TimingEditor(QDialog):
     - Tecla K (o «Marcar»): mientras suena, pone el inicio de la palabra elegida en el instante
       actual y pasa a la siguiente. Así se puede resincronizar un trozo al ritmo de la canción.
     - Teclas , y . : adelantar o retrasar la palabra (o la línea) 50 ms.
+    - Tecla R: ir a la siguiente línea que la IA cree que puede estar mal (en naranja).
+    - Tecla A («Colocar con IA»): la IA vuelve a colocar las palabras de las líneas elegidas,
+      buscándolas cerca de donde están ahora (desde un segundo antes). Sirve después de
+      marcar con K dónde empieza la línea, o de moverla con , y .
     """
 
     COLS = ["Letra", "Inicio", "Fin", "Confianza"]
@@ -341,7 +378,9 @@ class TimingEditor(QDialog):
         help_text = QLabel(
             "Doble clic en <b>Inicio</b> o <b>Fin</b> para escribir el tiempo. Con la canción sonando, "
             "pulsa <b>K</b> justo cuando empieza la palabra marcada para fijarla y pasar a la siguiente. "
-            "<b>,</b> y <b>.</b> mueven la selección 50 ms. Las palabras en naranja tienen poca confianza.")
+            "<b>,</b> y <b>.</b> mueven la selección 50 ms. En naranja, lo que la IA cree que puede "
+            "estar mal (pasa el ratón por encima para ver por qué): <b>R</b> salta a la siguiente "
+            "y <b>A</b> la vuelve a colocar con la IA cerca de donde está ahora.")
         help_text.setWordWrap(True)
         layout.addWidget(help_text)
 
@@ -374,6 +413,21 @@ class TimingEditor(QDialog):
         row.addWidget(self.now)
         layout.addLayout(row)
 
+        review_row = QHBoxLayout()
+        self.review_label = QLabel("")
+        self.btn_next_review = QPushButton("Siguiente para revisar (R)")
+        self.btn_next_review.clicked.connect(self.next_review)
+        self.btn_realign = QPushButton("Colocar con IA (A)")
+        self.btn_realign.setToolTip("Vuelve a colocar las palabras de las líneas elegidas, buscándolas "
+                                    "desde un segundo antes de donde empiezan ahora.")
+        self.btn_realign.clicked.connect(self.realign)
+        self.btn_realign.setEnabled(song.has_stems())
+        review_row.addWidget(self.review_label)
+        review_row.addStretch(1)
+        review_row.addWidget(self.btn_next_review)
+        review_row.addWidget(self.btn_realign)
+        layout.addLayout(review_row)
+
         shift_row = QHBoxLayout()
         shift_row.addWidget(QLabel("Mover desde la línea elegida hasta el final"))
         self.shift = QDoubleSpinBox()
@@ -398,9 +452,19 @@ class TimingEditor(QDialog):
         QShortcut(QKeySequence("K"), self, activated=self.mark)
         QShortcut(QKeySequence(","), self, activated=lambda: self.nudge(-0.05))
         QShortcut(QKeySequence("."), self, activated=lambda: self.nudge(0.05))
+        QShortcut(QKeySequence("R"), self, activated=self.next_review)
+        QShortcut(QKeySequence("A"), self, activated=self.realign)
 
+        self.song = song
+        self._active = None
+        self._review: dict[int, list[str]] = {}
+        self._worker = _AlignWorker()
+        self._worker.activity.connect(self._got_activity)
+        self._worker.aligned.connect(self._realigned)
         self._filling = False
         self.populate()
+        if song.has_stems():
+            self._worker.load_activity(song.vocals_path)
         self.timer = QTimer(self)
         self.timer.setInterval(50)
         self.timer.timeout.connect(self._tick)
@@ -409,14 +473,18 @@ class TimingEditor(QDialog):
 
     # ---- árbol --------------------------------------------------------------
     def populate(self) -> None:
+        from .. import alignment
+
         self._filling = True
         self.tree.clear()
+        self._review = alignment.review_lines(self.lyrics, self._active)
         for li, line in enumerate(self.lyrics.lines):
             top = QTreeWidgetItem([line.text, fmt_ts(line.start), fmt_ts(line.end), ""])
             top.setData(0, Qt.UserRole, (li, -1))
             f = top.font(0)
             f.setBold(True)
             top.setFont(0, f)
+            self._paint_line(top, li)
             for wi, w in enumerate(line.words):
                 conf = "" if w.score is None else f"{int(w.score * 100)} %"
                 child = QTreeWidgetItem([w.text, fmt_ts(w.start), fmt_ts(w.end), conf])
@@ -429,6 +497,33 @@ class TimingEditor(QDialog):
             self.tree.addTopLevelItem(top)
         self.tree.expandAll()
         self._filling = False
+        self._update_review_label()
+
+    def _paint_line(self, top: QTreeWidgetItem, li: int) -> None:
+        """Confianza de la línea y, si conviene revisarla, en naranja con el motivo."""
+        from .. import alignment
+
+        conf = alignment.line_confidence(self.lyrics.lines[li])
+        top.setText(3, "" if conf is None else f"{int(conf * 100)} %")
+        reasons = self._review.get(li)
+        color = QColor(255, 160, 60) if reasons else self.tree.palette().text().color()
+        for c in range(4):
+            top.setForeground(c, color)
+            top.setToolTip(c, "Revisar: " + "; ".join(reasons) if reasons else "")
+
+    def _update_review_label(self) -> None:
+        n = len(self._review)
+        self.review_label.setText("Todo parece bien colocado" if n == 0 else
+                                  f"{n} línea{'s' if n != 1 else ''} para revisar")
+        self.btn_next_review.setEnabled(n > 0)
+
+    def _recheck(self, lines) -> None:
+        from .. import alignment
+
+        self._review = alignment.review_lines(self.lyrics, self._active)
+        for li in lines:
+            self._paint_line(self.tree.topLevelItem(li), li)
+        self._update_review_label()
 
     def _refresh_line(self, li: int) -> None:
         self._filling = True
@@ -448,6 +543,7 @@ class TimingEditor(QDialog):
                 for c in range(4):
                     child.setForeground(c, QColor(255, 160, 60))
         self._filling = False
+        self._recheck([li])
 
     def _double_click(self, item: QTreeWidgetItem, column: int) -> None:
         li, wi = item.data(0, Qt.UserRole)
@@ -566,6 +662,57 @@ class TimingEditor(QDialog):
         for li in touched:
             self._refresh_line(li)
         self.changed = self.changed or bool(touched)
+
+    def next_review(self) -> None:
+        if not self._review:
+            return
+        sel = self._selected()
+        cur = sel[0][0] if sel else -1
+        order = sorted(self._review)
+        li = next((i for i in order if i > cur), order[0])
+        self._select(li, -1)
+
+    def realign(self) -> None:
+        if not self.btn_realign.isEnabled():
+            return
+        lines = sorted({li for li, _wi in self._selected()})
+        if not lines:
+            return
+        known = [self.lyrics.lines[i] for i in lines]
+        starts = [l.start for l in known if l.start is not None]
+        ends = [l.end for l in known if l.end is not None]
+        if not starts:
+            QMessageBox.information(self, "Colocar con IA",
+                                    "Marca antes con K dónde empieza la línea, y vuelve a probar.")
+            return
+        # Desde un segundo antes del inicio hasta algo después del final, con sitio para todas
+        # las palabras aunque ahora estén aplastadas (medio segundo por palabra como mínimo)
+        n_words = sum(len(l.words) for l in known)
+        start = max(0.0, min(starts) - 1.0)
+        end = max(max(ends) if ends else min(starts), min(starts) + 0.5 * n_words) + 1.5
+        self.btn_realign.setEnabled(False)
+        self.btn_realign.setText("Colocando… (la primera vez carga el modelo)")
+        self._pending = lines
+        self._worker.realign(self.song.vocals_path, copy.deepcopy(self.lyrics), lines, start, end)
+
+    def _realigned(self, lyrics, score, error: str) -> None:
+        self.btn_realign.setEnabled(True)
+        self.btn_realign.setText("Colocar con IA (A)")
+        lines = getattr(self, "_pending", [])
+        if error or lyrics is None:
+            QMessageBox.warning(self, "Colocar con IA",
+                                f"No se ha podido colocar la línea.\n{error}" if error else
+                                "La IA no ha encontrado la línea ahí. Marca con K dónde empieza "
+                                "y vuelve a probar.")
+            return
+        for li in lines:
+            self.lyrics.lines[li] = lyrics.lines[li]
+            self._refresh_line(li)
+        self.changed = True
+
+    def _got_activity(self, active) -> None:
+        self._active = active
+        self._recheck(range(len(self.lyrics.lines)))
 
     def apply_shift(self) -> None:
         delta = self.shift.value()
@@ -704,8 +851,11 @@ class LyricsPanel(QWidget):
         src = SOURCE_LABELS.get(self.lyrics.source, self.lyrics.source)
         n = len(self.lyrics.words)
         if self.lyrics.is_synced():
-            low = sum(1 for w in self.lyrics.words if w.score is not None and w.score < 0.25)
-            extra = f" {low} palabra(s) con poca confianza." if low else ""
+            from .. import alignment
+
+            low = len(alignment.review_lines(self.lyrics))
+            extra = (f" {low} línea{'s' if low != 1 else ''} para revisar en «Corregir tiempos»."
+                     if low else "")
             return f"Letra {src}, {n} palabras sincronizadas.{extra}{self._match_text()}"
         if not stems:
             return f"Letra {src} ({n} palabras). Se sincroniza cuando estén separadas las pistas."

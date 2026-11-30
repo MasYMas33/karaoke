@@ -118,6 +118,51 @@ def place_lines(candidate: Lyrics, transcript: Lyrics, match: Match, margin: flo
     return True
 
 
+def line_offset(candidate: Lyrics, transcript: Lyrics, match: Match, min_lines: int = 4) -> float:
+    """Desfase (segundos) entre los tiempos por línea de una letra LRC y lo que se oye.
+
+    Las letras de internet a veces son de otra edición de la canción (intro más larga, versión
+    de radio…) y todas las líneas llegan adelantadas o atrasadas lo mismo. Se compara el inicio
+    de cada línea con cuándo canta Whisper su primera palabra reconocida. Devuelve 0 si no hay
+    datos suficientes o si las líneas no coinciden en un mismo desfase.
+    """
+    times = word_times(transcript)
+    diffs: list[float] = []
+    k = 0
+    for line in candidate.lines:
+        n = len(line.words)
+        if line.start is not None:
+            # Solo la primera o la segunda palabra: más adentro el tiempo de Whisper es aproximado
+            for i in range(min(2, n)):
+                j = match.mapping[k + i] if k + i < len(match.mapping) else None
+                if j is not None:
+                    diffs.append(times[j] - line.start)
+                    break
+        k += n
+    if len(diffs) < min_lines:
+        return 0.0
+    diffs.sort()
+    med = diffs[len(diffs) // 2]
+    spread = sorted(abs(d - med) for d in diffs)[len(diffs) // 2]
+    if abs(med) < 0.75 or spread > 1.0:
+        return 0.0
+    return round(med, 2)
+
+
+def shift_lines(lyrics: Lyrics, offset: float) -> None:
+    """Mueve todos los tiempos por línea (y por palabra, si los hay) `offset` segundos."""
+    for line in lyrics.lines:
+        if line.start is not None:
+            line.start = max(0.0, line.start + offset)
+        if line.end is not None:
+            line.end = max(0.0, line.end + offset)
+        for w in line.words:
+            if w.start is not None:
+                w.start = max(0.0, w.start + offset)
+            if w.end is not None:
+                w.end = max(0.0, w.end + offset)
+
+
 def choose(candidates: list[Lyrics], transcript: Lyrics, bonus: list[float] | None = None
            ) -> tuple[int, Match | None]:
     """La candidata que más se parece a lo que se canta: (índice, coincidencia). -1 si no hay."""

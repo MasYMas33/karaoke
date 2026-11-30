@@ -105,7 +105,7 @@ def _song_with_stems(library, tmp_path, name="c.flac"):
 
 
 def _fake_sync(calls):
-    def sync(vocals, lyr, language="", device_pref="auto", progress=None, cancel_event=None, whisper_model=""):
+    def sync(vocals, lyr, language="", device_pref="auto", progress=None, cancel_event=None, whisper_model="", **_k):
         calls["lyrics"], calls["model"] = lyr, whisper_model
         alignment.even_spread(lyr, 30.0)
         return lyr
