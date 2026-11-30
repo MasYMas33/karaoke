@@ -377,6 +377,7 @@ class SettingsDialog(QDialog):
 
 class MainWindow(QMainWindow):
     COLS = ["Título", "Artista", "Duración", "Pistas", "Letra"]
+    _engine_text = Signal(str)  # descripción de la GPU, calculada en segundo plano
 
     def __init__(self, library: lib.Library, settings: config.Settings, jobs: JobQueue):
         super().__init__()
@@ -678,6 +679,8 @@ class MainWindow(QMainWindow):
         hh.setSectionResizeMode(1, QHeaderView.Stretch)
         for col in (2, 3, 4):
             hh.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        # Para ajustar el ancho basta con mirar unas cuantas filas (no las 1000 de la biblioteca)
+        hh.setResizeContentsPrecision(60)
         self.table.itemSelectionChanged.connect(self._on_selection)
         self.marked: set[int] = set()
         self._last_marked_row: int | None = None
@@ -917,9 +920,11 @@ class MainWindow(QMainWindow):
 
     def _is_analyzed(self, song: lib.Song) -> bool:
         """Lista para cantar: pistas separadas y letra terminada (sincronizada o sin letra, p. ej. instrumental)."""
-        return (song.has_stems() and song.status == lib.SEPARATED
+        # Lo barato primero: mirar si existen las pistas en el disco es lo que más cuesta
+        return (song.status == lib.SEPARATED
                 and song.lyrics_status in (lib.LYR_SYNCED, lib.LYR_MISSING)
-                and not self.jobs.is_busy(song.id))
+                and not self.jobs.is_busy(song.id)
+                and song.has_stems())
 
     SIDE_QUEUE, SIDE_INFO, SIDE_TURNS = 0, 1, 2
 
@@ -966,6 +971,12 @@ class MainWindow(QMainWindow):
         in_view = todo_n if self.library_view == "todo" else ready_n
         songs = [s for s in self.library.all_songs(self.search.text().strip()) if self._passes_filter(s)]
         self.table.blockSignals(True)  # no confundir el relleno con marcar casillas
+        self.table.setUpdatesEnabled(False)
+        # Con "ajustar al contenido" Qt vuelve a medir toda la columna con cada celda que se pone
+        # (con 1000 canciones, casi un minuto). Se rellena con ancho fijo y se ajusta una vez al final.
+        hh = self.table.horizontalHeader()
+        for col in (2, 3, 4):
+            hh.setSectionResizeMode(col, QHeaderView.Interactive)
         self.table.setSortingEnabled(False)
         self.table.clearSelection()  # las filas cambian de canción: se vuelve a marcar abajo por id
         self.table.setRowCount(len(songs))
@@ -989,6 +1000,9 @@ class MainWindow(QMainWindow):
                     item.setToolTip(song.lyrics_error)
                 self.table.setItem(row, col, item)
         self.table.setSortingEnabled(True)
+        for col in (2, 3, 4):
+            hh.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        self.table.setUpdatesEnabled(True)
         self.table.blockSignals(False)
         self.marked &= {s.id for s in everything}
         filtering = bool(self.search.text()) or bool(self.status_filter.currentData())
@@ -1355,12 +1369,27 @@ class MainWindow(QMainWindow):
 
     def _update_engine_status(self) -> None:
         if engine_installed():
-            text = device_description(self.settings.device)
-            self.engine_label.setText(f"Motor de IA listo\n{text}")
+            # Cargar PyTorch y despertar la GPU tarda varios segundos: se hace en segundo plano
+            # para que la ventana salga ya. De paso, el primer análisis empieza antes.
+            if not getattr(self, "_engine_signal_ok", False):
+                self._engine_text.connect(self._show_engine_text)
+                self._engine_signal_ok = True
+            self.engine_label.setText("Motor de IA listo\nComprobando la GPU…")
+            pref = self.settings.device
+            import threading
+
+            threading.Thread(target=lambda: self._engine_text.emit(device_description(pref)),
+                             name="karaoke-gpu", daemon=True).start()
+            return
         else:
             text = "Falta el motor de IA: ve a Ajustes > Descargar motor de IA"
             self.engine_label.setText("Falta el motor de IA\n(Ajustes > Descargar)")
         self.engine_label.setToolTip(text)
+
+    def _show_engine_text(self, text: str) -> None:
+        if engine_installed():
+            self.engine_label.setText(f"Motor de IA listo\n{text}")
+            self.engine_label.setToolTip(text)
 
     # ---- detalle y reproductor ------------------------------------------
     def _on_selection(self) -> None:
@@ -2096,10 +2125,20 @@ class MainWindow(QMainWindow):
         store[song_id] = (frac, msg)
         self.queue_panel.set_progress(song_id, kind, frac, msg)
         label = "Separando…" if kind == SEPARATE else "Sincronizando…"
-        for row in range(self.table.rowCount()):
-            item = self.table.item(row, col)
-            if item and item.data(Qt.UserRole) == song_id:
-                item.setText(f"{label} {int(frac * 100)} %")
+        text = f"{label} {int(frac * 100)} %"
+        # Llega muchas veces por segundo: se recuerda en qué fila está la canción
+        rows = self.__dict__.setdefault("_progress_rows", {})
+        row = rows.get(song_id)
+        item = self.table.item(row, col) if row is not None else None
+        if item is None or item.data(Qt.UserRole) != song_id:
+            item = None
+            for r in range(self.table.rowCount()):
+                it = self.table.item(r, col)
+                if it and it.data(Qt.UserRole) == song_id:
+                    rows[song_id], item = r, it
+                    break
+        if item is not None and item.text() != text:
+            item.setText(text)
         if self.current_song and self.current_song.id == song_id:
             self.song_status.setText(msg)
             self.job_bar.setValue(int(frac * 1000))
