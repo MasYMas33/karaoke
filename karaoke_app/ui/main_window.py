@@ -1,4 +1,4 @@
-"""Ventana principal: biblioteca, cola de trabajos, letra y reproductor de prueba."""
+"""Ventana principal: biblioteca, cola de trabajos, letra, mezclador, turnos y reproductor."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
@@ -44,60 +45,18 @@ from ..updater import UpdateChecker, UpdateDialog
 from .. import __version__
 from ..player import MultitrackPlayer, output_devices
 from ..separation import device_description
+from ..turns import TurnQueue
 from .folders import FolderScanner, FoldersDialog, QueuePanel
+from .karaoke_screen import KaraokeWindow
+from .mixer import MixerPanel, StemStrip  # noqa: F401  (StemStrip: compatibilidad)
 from .lyrics_ui import LyricsPanel
 from .song_info import SongInfoPanel
+from .turns_panel import TurnsPanel
 
 
 def fmt_time(seconds: float) -> str:
     seconds = max(0, int(seconds))
     return f"{seconds // 60}:{seconds % 60:02d}"
-
-
-class StemStrip(QWidget):
-    """Canal del mezclador: volumen, silencio y solo."""
-
-    def __init__(self, name: str, player: MultitrackPlayer, on_change, parent=None):
-        super().__init__(parent)
-        self.name = name
-        self.player = player
-        self.on_change = on_change
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
-
-        self.title = QLabel(config.STEM_LABELS.get(name, name.capitalize()))
-        self.title.setAlignment(Qt.AlignCenter)
-        self.title.setObjectName("stemTitle")
-        self.value = QLabel("100 %")
-        self.value.setAlignment(Qt.AlignCenter)
-
-        self.slider = QSlider(Qt.Vertical)
-        self.slider.setRange(0, 150)
-        self.slider.setValue(100)
-        self.slider.setMinimumHeight(140)
-        self.slider.setToolTip(f"Volumen de {self.title.text()}")
-        self.slider.valueChanged.connect(self._gain_changed)
-
-        self.mute = QPushButton("Silenciar")
-        self.mute.setCheckable(True)
-        self.mute.toggled.connect(lambda on: (player.set_mute(name, on), self.on_change()))
-        self.solo = QPushButton("Solo")
-        self.solo.setCheckable(True)
-        self.solo.toggled.connect(lambda on: player.set_solo(name, on))
-
-        layout.addWidget(self.title)
-        layout.addWidget(self.slider, 1, Qt.AlignHCenter)
-        layout.addWidget(self.value)
-        layout.addWidget(self.mute)
-        layout.addWidget(self.solo)
-
-    def set_gain(self, gain: float) -> None:
-        self.slider.setValue(int(round(gain * 100)))
-
-    def _gain_changed(self, value: int) -> None:
-        self.value.setText(f"{value} %")
-        self.player.set_gain(self.name, value / 100.0)
-        self.on_change()
 
 
 class SeekSlider(QSlider):
@@ -250,7 +209,13 @@ class MainWindow(QMainWindow):
         self.jobs = jobs
         self.player = MultitrackPlayer()
         self.player.device_label = settings.output_device
-        self.current_song: lib.Song | None = None
+        self.player.set_master(settings.master_volume)
+        self.current_song: lib.Song | None = None  # la elegida en la biblioteca
+        self.loaded_id: int | None = None          # la que está cargada en el reproductor
+        self.lyrics_version = 0                    # sube cada vez que cambia una letra
+        self.turns = TurnQueue()
+        self.now_singer = ""
+        self.karaoke: KaraokeWindow | None = None
         self.progress_by_song: dict[int, tuple[float, str]] = {}
         self.lyrics_progress: dict[int, tuple[float, str]] = {}
 
@@ -320,6 +285,14 @@ class MainWindow(QMainWindow):
                                  "Cancela lo que se esté haciendo con las canciones seleccionadas")
         self.act_delete = action("Borrar de la biblioteca…", self.delete_selected, "", QKeySequence.Delete)
         self.act_settings = action("Ajustes", self.open_settings, "", QKeySequence.Preferences)
+        self.act_karaoke = action("Pantalla de karaoke", self.open_karaoke,
+                                  "Abre la letra en grande en otra ventana (llévala a la tele con P)",
+                                  QKeySequence("Ctrl+K"))
+        self.act_sing = action("Cantar ahora", self.sing_selected,
+                               "Abre la pantalla de karaoke con la canción elegida y empieza")
+        self.act_turn = action("Añadir a turnos…", self.add_turns_selected,
+                               "Apunta quién canta la canción y la pone en la lista de turnos",
+                               QKeySequence("Ctrl+T"))
         self.act_update = action("Buscar actualizaciones", lambda: self.check_updates(manual=True))
 
     def _nav_button(self, text: str, tip: str = "") -> QPushButton:
@@ -517,23 +490,15 @@ class MainWindow(QMainWindow):
         v.addWidget(self.job_bar)
         v.addWidget(self.btn_separate, 0, Qt.AlignLeft)
 
-        mixer = QHBoxLayout()
-        mixer.addStretch(1)
-        self.strips: dict[str, StemStrip] = {}
-        for name in config.STEM_NAMES:
-            strip = StemStrip(name, self.player, self._save_volumes)
-            strip.setObjectName("strip")
-            self.strips[name] = strip
-            mixer.addWidget(strip)
-        mixer.addStretch(1)
-        self.mixer_box = QWidget()
-        self.mixer_box.setLayout(mixer)
+        self.mixer_box = MixerPanel(self.player, self.settings)
+        self.mixer_box.changed.connect(lambda: self.mixer_changed(self.mixer_box))
+        self.strips = self.mixer_box.strips
 
         self.lyrics_panel = LyricsPanel(self.library)
         self.lyrics_panel.player = self.player
         self.lyrics_panel.load_player = self._load_current
         self.lyrics_panel.request_sync.connect(self._sync_current)
-        self.lyrics_panel.lyrics_changed.connect(self.refresh)
+        self.lyrics_panel.lyrics_changed.connect(self._lyrics_edited)
         self.tabs = QTabWidget()
         self.tabs.addTab(self.lyrics_panel, "Letra")
         self.tabs.addTab(self.mixer_box, "Mezclador")
@@ -593,9 +558,14 @@ class MainWindow(QMainWindow):
         self.btn_mixer.setToolTip("Volumen, silencio y solo de cada pista")
         self.btn_mixer.clicked.connect(lambda: (self.show_page(self.PAGE_SONG),
                                                 self.tabs.setCurrentWidget(self.mixer_box)))
+        self.btn_karaoke = QPushButton("Pantalla karaoke")
+        self.btn_karaoke.setObjectName("primary")
+        self.btn_karaoke.setToolTip("Letra en grande en otra ventana, para la tele o un segundo monitor (Ctrl+K)")
+        self.btn_karaoke.clicked.connect(self.open_karaoke)
         h.addWidget(voice)
         h.addWidget(self.voice_slider)
         h.addWidget(self.btn_mixer)
+        h.addWidget(self.btn_karaoke)
         return bar
 
     def _sync_voice_slider(self, value: int) -> None:
@@ -626,15 +596,19 @@ class MainWindow(QMainWindow):
         switch = QHBoxLayout()
         switch.setSpacing(0)
         self.side_group = QButtonGroup(self)
+        self.btn_side_turns = QPushButton("Turnos")
         self.btn_side_queue = QPushButton("Cola")
         self.btn_side_info = QPushButton("Canción")
-        for i, b in enumerate((self.btn_side_queue, self.btn_side_info)):
+        for pos, (i, b) in zip(("left", "middle", "right"),
+                               ((self.SIDE_TURNS, self.btn_side_turns), (self.SIDE_QUEUE, self.btn_side_queue),
+                                (self.SIDE_INFO, self.btn_side_info))):
             b.setObjectName("segButton")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
-            b.setProperty("pos", "left" if i == 0 else "right")
+            b.setProperty("pos", pos)
             self.side_group.addButton(b, i)
             switch.addWidget(b)
+        self.btn_side_turns.setToolTip("Turnos para cantar: quién canta qué y en qué orden")
         self.btn_side_queue.setToolTip("Cola de análisis")
         self.btn_side_info.setToolTip("Información de la canción elegida")
         self.side_group.idClicked.connect(self._side_clicked)
@@ -648,11 +622,19 @@ class MainWindow(QMainWindow):
                                                           self.tabs.setCurrentWidget(self.lyrics_panel)))
         self.info_panel.mixer_requested.connect(lambda: (self.show_page(self.PAGE_SONG),
                                                          self.tabs.setCurrentWidget(self.mixer_box)))
+        self.info_panel.sing_requested.connect(self.sing_selected)
+        self.info_panel.turn_requested.connect(self.add_turns_selected)
+        self.turns_panel = TurnsPanel(self.library, self.turns)
+        self.turns_panel.start_requested.connect(self.start_next_turn)
+        self.turns_panel.add_requested.connect(self.add_turns_selected)
+        self.turns_panel.changed.connect(self._turns_changed)
         self.side_stack.addWidget(self.queue_panel)
         self.side_stack.addWidget(self.info_panel)
+        self.side_stack.addWidget(self.turns_panel)
         qv.addWidget(self.side_stack, 1)
         self._side_manual: int | None = None  # lo que eligió el usuario a mano para esta canción
-        self.show_side(0)
+        self.show_side(self.SIDE_TURNS if len(self.turns) else self.SIDE_QUEUE)
+        self._turns_changed()
         main.addWidget(queue_box)
 
         outer.addLayout(main, 1)
@@ -699,10 +681,10 @@ class MainWindow(QMainWindow):
                 and song.lyrics_status in (lib.LYR_SYNCED, lib.LYR_MISSING)
                 and not self.jobs.is_busy(song.id))
 
-    SIDE_QUEUE, SIDE_INFO = 0, 1
+    SIDE_QUEUE, SIDE_INFO, SIDE_TURNS = 0, 1, 2
 
     def show_side(self, index: int) -> None:
-        """Panel derecho: 0 = cola de análisis, 1 = información de la canción."""
+        """Panel derecho: 0 = cola de análisis, 1 = información de la canción, 2 = turnos."""
         self.side_stack.setCurrentIndex(index)
         self.side_group.button(index).setChecked(True)
 
@@ -717,7 +699,10 @@ class MainWindow(QMainWindow):
         self.info_panel.set_song(song)
         if self._side_manual is not None:
             return
-        self.show_side(self.SIDE_INFO if song is not None and self._is_analyzed(song) else self.SIDE_QUEUE)
+        if song is not None and self._is_analyzed(song):
+            self.show_side(self.SIDE_INFO)
+        else:
+            self.show_side(self.SIDE_TURNS if song is None and len(self.turns) else self.SIDE_QUEUE)
 
     def _open_song(self, play: bool = False) -> None:
         self.show_page(self.PAGE_SONG)
@@ -912,8 +897,8 @@ class MainWindow(QMainWindow):
         if not self.target_ids():
             return
         menu = QMenu(self)
-        for act in (self.act_analyze, self.act_analyze_next, None, self.act_separate, self.act_lyrics,
-                    self.act_cancel, None, self.act_delete):
+        for act in (self.act_sing, self.act_turn, None, self.act_analyze, self.act_analyze_next, None,
+                    self.act_separate, self.act_lyrics, self.act_cancel, None, self.act_delete):
             menu.addSeparator() if act is None else menu.addAction(act)
         menu.exec(self.table.viewport().mapToGlobal(pos))
 
@@ -1061,11 +1046,14 @@ class MainWindow(QMainWindow):
             return
         for sid in ids:
             self.jobs.cancel(sid)
+            if self.loaded_id == sid:
+                self._unload()
             if self.current_song and self.current_song.id == sid:
-                self.player.unload()
                 self.current_song = None
             if sid != self.jobs.current:
                 self.library.delete(sid)
+        self.turns.drop_songs(ids)
+        self.turns_panel.refresh()
         self.refresh()
 
     def open_settings(self) -> None:
@@ -1129,9 +1117,10 @@ class MainWindow(QMainWindow):
         if (song and self.current_song and song.id == self.current_song.id):
             self.current_song = song
         else:
-            self.player.unload()
+            if not self.player.playing:  # lo que está sonando sigue sonando mientras miras la biblioteca
+                self._unload()
+                self.btn_play.setText("Reproducir")
             self.current_song = song
-            self.btn_play.setText("Reproducir")
             self._side_manual = None  # canción nueva: vuelve a decidir el panel solo
         self._update_detail()
 
@@ -1177,6 +1166,8 @@ class MainWindow(QMainWindow):
         self.btn_play.setEnabled(True)
 
     def _update_now_playing(self, song) -> None:
+        if self.loaded_id is not None and self.player.tracks:
+            song = self.library.get(self.loaded_id) or song  # lo que está cargado, no lo elegido
         if song is None:
             self.np_title.setText("Nada sonando")
             self.np_artist.setText("Elige una canción de la biblioteca")
@@ -1196,27 +1187,47 @@ class MainWindow(QMainWindow):
         song = self.current_song
         if song is None:
             return False
-        if self.player.tracks:
+        if self.player.tracks and self.loaded_id == song.id:
             return True
+        if self.player.tracks:
+            self._unload()
         try:
             if song.has_stems():
                 available = song.available_stems()
                 self.player.load({n: song.stem_path(n) for n in available})
-                for name, strip in self.strips.items():
-                    strip.setVisible(name in available)
-                    strip.set_gain(self.settings.stem_volumes.get(name, 1.0))
+                for name in available:
+                    self.player.set_gain(name, float(self.settings.stem_volumes.get(name, 1.0)))
+                    self.player.set_mute(name, False)
+                    self.player.set_solo(name, False)
+                self.mixer_box.set_available(available)
+                self.mixer_box.sync_from_player()
+                self._sync_voice_slider(self.strips["vocals"].slider.value())
             else:
                 self.player.load({"original": song.original_path})
         except Exception as exc:
             QMessageBox.warning(self, "No se pudo cargar la canción", str(exc))
             return False
+        self.loaded_id = song.id
+        if self.now_singer and self._singer_song != song.id:
+            self.now_singer = ""
+        self._update_now_playing(song)
         return True
+
+    def _unload(self) -> None:
+        self.player.unload()
+        self.loaded_id = None
+        self.now_singer = ""
+        self.turns_panel.set_now("")
 
     def _play_selected(self) -> None:
         if self._load_current() and not self.player.playing:
             self._toggle_play()
 
     def _toggle_play(self) -> None:
+        if self.player.playing:  # pausa lo que suene, aunque en la biblioteca hayas elegido otra
+            self.player.pause()
+            self.btn_play.setText("Reproducir")
+            return
         if not self._load_current():
             return
         try:
@@ -1234,7 +1245,8 @@ class MainWindow(QMainWindow):
             return
         if self.player.length:
             self.player.seek(value / 1000 * self.player.duration)
-            self.lyrics_panel.update_time(self.player.time)
+            if self.current_song and self.current_song.id == self.loaded_id:
+                self.lyrics_panel.update_time(self.player.time)
             self._update_time_label(self.player.time)
 
     def _preview_seek(self, value: int) -> None:
@@ -1255,8 +1267,9 @@ class MainWindow(QMainWindow):
     def _save_volumes(self) -> None:
         if self.player.tracks and "original" not in self.player.tracks:
             self.settings.stem_volumes.update(
-                {n: s.slider.value() / 100 for n, s in self.strips.items() if n in self.player.tracks})
-            self.settings.save()
+                {n: round(float(self.player.gains.get(n, 1.0)), 2) for n in self.player.tracks})
+        self.settings.master_volume = round(float(self.player.master), 2)
+        self.settings.save()
 
     def _tick(self) -> None:
         if self.player.length:
@@ -1264,13 +1277,146 @@ class MainWindow(QMainWindow):
                 self.pos_slider.setValue(int(self.player.position / self.player.length * 1000))
             if not self.pos_slider.isSliderDown():
                 self._update_time_label(self.player.time)
-            self.lyrics_panel.update_time(self.player.time)
+            if self.current_song and self.current_song.id == self.loaded_id:
+                self.lyrics_panel.update_time(self.player.heard_time)
+            if self.tabs.currentWidget() is self.mixer_box and self.mixer_box.isVisible():
+                self.mixer_box.update_meters()
         else:
             self.time_label.setText("0:00 / 0:00")
             if not self.pos_slider.isSliderDown() and self.pos_slider.value():
                 self.pos_slider.setValue(0)
         if not self.player.playing and self.btn_play.text() == "Pausa":
             self.btn_play.setText("Reproducir")
+
+    # ---- modo karaoke y turnos ----------------------------------------------
+    _singer_song: int | None = None
+
+    def loaded_song(self) -> lib.Song | None:
+        return self.library.get(self.loaded_id) if self.loaded_id is not None and self.player.tracks else None
+
+    def song_label(self, song_id: int) -> str:
+        song = self.library.get(song_id)
+        return song.display_name if song else "(canción borrada)"
+
+    def toggle_play(self) -> None:
+        if not self.player.tracks and self.current_song is None:
+            return
+        if self.player.tracks and self.loaded_id is not None and not self.player.playing:
+            try:  # en la pantalla de karaoke, Espacio sigue con lo que está cargado
+                self.player.play()
+            except Exception as exc:
+                QMessageBox.warning(self, "No se pudo abrir la salida de audio",
+                                    f"{exc}\n\nPrueba otra salida de audio en Ajustes.")
+            self.btn_play.setText("Pausa" if self.player.playing else "Reproducir")
+            return
+        self._toggle_play()
+
+    def seek_to(self, seconds: float) -> None:
+        if self.player.length:
+            self.player.seek(max(0.0, min(self.player.duration, seconds)))
+
+    def mixer_changed(self, source) -> None:
+        """Un mezclador (o un atajo de teclado) cambió el reproductor: poner al día los demás."""
+        panels = [self.mixer_box] + ([self.karaoke.mixer] if self.karaoke is not None else [])
+        for panel in panels:
+            if panel is not source:
+                panel.sync_from_player()
+        self._sync_voice_slider(int(round(self.player.gains.get("vocals", 1.0) * 100)))
+        self._save_volumes()
+
+    def _lyrics_edited(self) -> None:
+        self.lyrics_version += 1
+        self.refresh()
+
+    def open_karaoke(self) -> None:
+        if self.karaoke is None:
+            self.karaoke = KaraokeWindow(self)
+            self.karaoke.closed.connect(self._karaoke_closed)
+        if not self.player.tracks and self.current_song is not None:
+            self._load_current()
+        self.karaoke.open()
+
+    def _karaoke_closed(self) -> None:
+        self.activateWindow()
+
+    def play_song(self, song_id: int, singer: str = "") -> bool:
+        """Carga una canción (aunque no sea la elegida en la biblioteca) y empieza desde el principio."""
+        song = self.library.get(song_id)
+        if song is None:
+            return False
+        self.player.stop()
+        self._unload()
+        self.current_song = song
+        self._side_manual = None
+        if not self._load_current():
+            return False
+        self.now_singer = singer
+        self._singer_song = song.id if singer else None
+        self.turns_panel.set_now(f"Ahora canta {singer}: {song.display_name}" if singer
+                                 else f"Sonando: {song.display_name}")
+        self._update_detail()
+        self.toggle_play()
+        return True
+
+    def sing_selected(self) -> None:
+        ids = self.target_ids() or ([self.current_song.id] if self.current_song else [])
+        if not ids:
+            self.statusBar().showMessage("Elige primero una canción de la biblioteca.", 6000)
+            return
+        if len(ids) > 1:  # varias marcadas: la primera ahora y el resto a los turnos
+            for sid in ids[1:]:
+                self.turns.add(sid, "")
+            self.turns_panel.refresh()
+        self.open_karaoke()
+        self.play_song(ids[0])
+
+    def ask_singer(self, title: str) -> tuple[str, bool]:
+        names = list(self.turns.singers)
+        dlg = QInputDialog(self)
+        dlg.setWindowTitle("Añadir a turnos")
+        dlg.setLabelText(f"¿Quién canta {title}?\n(puedes dejarlo vacío)")
+        dlg.setComboBoxEditable(True)
+        dlg.setComboBoxItems([""] + names)
+        dlg.setTextValue("")
+        dlg.setOkButtonText("Añadir")
+        dlg.setCancelButtonText("Cancelar")
+        ok = dlg.exec() == QDialog.Accepted
+        return dlg.textValue().strip(), ok
+
+    def add_turns_selected(self) -> None:
+        ids = self.target_ids() or ([self.current_song.id] if self.current_song else [])
+        if not ids:
+            self.statusBar().showMessage("Elige primero una canción de la biblioteca.", 6000)
+            return
+        song = self.library.get(ids[0])
+        what = f"«{song.title}»" if len(ids) == 1 and song else f"estas {len(ids)} canciones"
+        singer, ok = self.ask_singer(what)
+        if not ok:
+            return
+        for sid in ids:
+            self.turns.add(sid, singer)
+        self._turns_changed()
+        self._side_manual = self.SIDE_TURNS
+        self.show_side(self.SIDE_TURNS)
+        self.statusBar().showMessage(
+            f"Añadido a los turnos{(' para ' + singer) if singer else ''}: {len(self.turns)} en la lista.", 6000)
+
+    def start_next_turn(self) -> None:
+        while True:
+            turn = self.turns.pop_next()
+            if turn is None:
+                self._turns_changed()
+                return
+            if self.library.get(turn.song_id) is not None:
+                break
+        self._turns_changed()
+        self.open_karaoke()
+        self.play_song(turn.song_id, turn.singer)
+
+    def _turns_changed(self) -> None:
+        self.turns_panel.refresh()
+        n = len(self.turns)
+        self.btn_side_turns.setText(f"Turnos · {n}" if n else "Turnos")
 
     # ---- señales de la cola ----------------------------------------------
     def _on_progress(self, song_id: int, kind: str, frac: float, msg: str) -> None:
@@ -1294,10 +1440,12 @@ class MainWindow(QMainWindow):
             self.progress_by_song.pop(song_id, None)
         if song and song.lyrics_status != lib.LYR_WORKING:
             self.lyrics_progress.pop(song_id, None)
-        if (self.current_song and self.current_song.id == song_id and not self.player.playing
+        if (self.loaded_id == song_id and not self.player.playing
                 and song and "original" in self.player.tracks and song.has_stems()):
-            self.player.unload()  # recargar con las pistas nuevas
+            self._unload()  # recargar con las pistas nuevas
+        self.lyrics_version += 1
         self.refresh()
+        self.turns_panel.refresh()
 
     def _queue_changed(self) -> None:
         n = len(self.jobs.pending_songs()) + (1 if self.jobs.current_job else 0)
@@ -1330,6 +1478,8 @@ class MainWindow(QMainWindow):
         self.import_files([p for p in paths if not p.is_dir()])
 
     def closeEvent(self, event):
+        if self.karaoke is not None:
+            self.karaoke.close()
         self.player.stop()
         self.scanner.stop()
         self.jobs.shutdown()

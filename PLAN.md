@@ -54,7 +54,7 @@ poder empaquetarlo. Los modelos se descargan desde la app la primera vez, con ba
 - Español e inglés como prioridad; otros idiomas con el modelo de alineado que corresponda.
 - Editor de tiempos para corregir a mano palabras mal colocadas.
 
-### Fase 3 – Modo karaoke
+### Fase 3 – Modo karaoke ✅ (0.7.0)
 - Pantalla completa: dos líneas de letra con relleno progresivo palabra a palabra.
 - Cuenta atrás antes de cada estrofa e indicador de pausas instrumentales.
 - Mezclador: volumen, silencio y solo por pista (voz guía al 10–20 %, por ejemplo).
@@ -86,15 +86,15 @@ su código, marca ni diseño. Lo que incorporamos al plan:
 | **Escanear una carpeta** de música entera y “Analizar todo” en cola | Fase 1 ✅ (arrastrar carpetas) |
 | Importar **LRC / LRC mejorado** si ya lo tienes; si no, LRCLIB; si no, transcripción | Fase 2 ✅ |
 | **Editor de letra** dentro de la app | Fase 2 ✅ |
-| **Guía de tono** en pantalla (gráfica de notas que se desplaza) y **puntuación con estrellas** | Fase 3 |
+| **Guía de tono** en pantalla (gráfica de notas que se desplaza) y **puntuación con estrellas** | Fase 4 (necesita el micrófono) |
 | **Perfiles** de cantantes con historial y récords; varios micrófonos a la vez (2–4 cantantes) | Fase 4 |
 | Monitorización del micro con **calibración de latencia** (prueba de pitido) y prueba de grabación | Fase 4 |
 | **Cambio de tono y tempo** con versiones guardadas en caché | Fase 5 |
 | **Fondos animados** reactivos a la música y bucles de vídeo; vídeo propio si la canción lo trae | Fase 5 |
-| Atajos de teclado (G voz guía, +/- volumen guía, Espacio pausa, F11 pantalla completa) y mando | Fase 3 |
+| Atajos de teclado (G voz guía, +/- volumen guía, Espacio pausa, F11 pantalla completa) y mando | Fase 3 ✅ |
 | **Cola de canciones** y **mando desde el móvil** con código QR en la misma red wifi | Fase 5 |
 | Exportar una canción ya procesada como **paquete** (pistas + letra + portada + vídeo) | Fase 5 |
-| Ventana de karaoke separada de la biblioteca (útil con una tele o segundo monitor) | Fase 3 |
+| Ventana de karaoke separada de la biblioteca (útil con una tele o segundo monitor) | Fase 3 ✅ |
 
 ## Ideas tomadas de Loukai (loukai.com)
 
@@ -109,11 +109,11 @@ ser compatibles, podemos leer y escribir su formato de archivo (un formato no es
 | **Auto-tune** en tiempo real con tonalidad y escala, intensidad ajustable | Fase 4 (efecto de micro) |
 | **Detección de tonalidad** de la canción (para el auto-tune y el cambio de tono) | Fase 4 |
 | Exportar/importar en formato **.stem.mp4** (NI Stems + letra por palabra), compatible con Loukai y con programas de DJ | Fase 5 |
-| **Pantalla de karaoke en segundo monitor** con “Siguiente cantante” y código QR | Fase 3 |
+| **Pantalla de karaoke en segundo monitor** con “Siguiente cantante” (✅ fase 3) y código QR (fase 5) | Fase 3 |
 | **Peticiones desde el móvil**: los invitados piden canciones por QR y tú las apruebas | Fase 5 |
 | Visualizaciones tipo MilkDrop como fondo | Fase 5 (junto a los fondos animados) |
 | Soporte de archivos **CDG + MP3** (karaokes clásicos) | Fase 5 |
-| Presets de mezcla por pista | Fase 3 |
+| Presets de mezcla por pista | Fase 3 ✅ |
 
 ## Requisitos en tu PC
 - Windows 10/11, Python 3.11 (64 bits), driver NVIDIA actualizado.

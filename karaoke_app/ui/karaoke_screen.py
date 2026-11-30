@@ -1,0 +1,661 @@
+"""Pantalla de karaoke: la letra en grande, rellenándose palabra a palabra mientras suena.
+
+Es una ventana aparte para poder llevarla a la tele o a un segundo monitor y ponerla a pantalla
+completa, mientras la ventana principal sigue en el portátil. Se maneja con el teclado:
+
+    Espacio  pausa / sigue           G      voz guía sí / no
+    + / −    volumen de la voz guía  ↑ / ↓  volumen general
+    ← / →    5 s atrás / adelante    Inicio volver al principio
+    M        mezclador               N      siguiente turno
+    F11 / F  pantalla completa       P      llevar a la otra pantalla
+    Ctrl + / Ctrl −  tamaño de la letra       Esc  salir de pantalla completa / cerrar
+"""
+from __future__ import annotations
+
+import time
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QGuiApplication,
+    QLinearGradient,
+    QPainter,
+    QPen,
+    QRadialGradient,
+)
+from PySide6.QtWidgets import QFrame, QMenu, QVBoxLayout, QWidget
+
+from ..karaoke_timeline import (
+    INSTRUMENTAL,
+    INTRO,
+    LINES,
+    NO_LYRICS,
+    OUTRO,
+    UNSYNCED,
+    ScreenState,
+    Timeline,
+)
+from ..lyrics import CHAR_LANGUAGES
+from .mixer import MixerPanel
+
+ACCENT = QColor(255, 110, 199)       # parte ya cantada
+ACCENT_DARK = QColor(200, 70, 160)
+TEXT = QColor(255, 255, 255)
+TEXT_NEXT = QColor(255, 255, 255, 165)
+MUTED = QColor(190, 180, 200)
+SHADOW = QColor(0, 0, 0, 170)
+NEXT_TURN_DELAY = 10.0  # segundos entre una canción y el siguiente turno
+HINTS = ("Espacio pausa · G voz guía · +/− volumen voz · ←/→ 5 s · M mezclador · N siguiente turno · "
+         "F11 pantalla completa · P otra pantalla · Esc salir")
+
+
+def _font(px: float, bold: bool = True) -> QFont:
+    f = QFont()
+    f.setFamilies(["Segoe UI", "Nunito", "Noto Sans", "DejaVu Sans", "Arial"])
+    f.setPixelSize(max(8, int(px)))
+    f.setWeight(QFont.Bold if bold else QFont.Normal)
+    return f
+
+
+def fmt_secs(seconds: float) -> str:
+    s = max(0, int(round(seconds)))
+    return f"{s // 60}:{s % 60:02d}"
+
+
+class KaraokeCanvas(QWidget):
+    """Dibuja la pantalla. Recibe el estado ya calculado; no sabe nada del reproductor."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
+        self.setMinimumSize(480, 270)
+        self.setMouseTracking(True)
+        # Lo que hay que dibujar (lo rellena la ventana en cada fotograma)
+        self.timeline: Timeline | None = None
+        self.state: ScreenState | None = None
+        self.t = 0.0
+        self.duration = 0.0
+        self.title = ""
+        self.artist = ""
+        self.singer = ""
+        self.language = ""
+        self.paused = False
+        self.has_song = False
+        self.finished = False
+        self.next_turn: tuple[str, str] | None = None  # (cantante, canción) del siguiente turno
+        self.upcoming: list[tuple[str, str]] = []      # turnos que vienen (pantalla de espera)
+        self.next_in: float | None = None               # segundos para que empiece el siguiente turno
+        self.text_scale = 1.0
+        self.osd = ""
+        self.osd_until = 0.0
+        self.show_hints = True
+
+    # ---- utilidades de dibujo ---------------------------------------------
+    def _text(self, p: QPainter, rect: QRectF, text: str, font: QFont, color: QColor,
+              align=Qt.AlignCenter, shadow: bool = True) -> None:
+        p.setFont(font)
+        if shadow:
+            off = max(1.5, font.pixelSize() / 22)
+            p.setPen(SHADOW)
+            p.drawText(rect.translated(off, off * 1.3), align, text)
+        p.setPen(color)
+        p.drawText(rect, align, text)
+
+    def _pill(self, p: QPainter, center: QPointF, text: str, font: QFont, bg: QColor, fg: QColor) -> QRectF:
+        fm = QFontMetricsF(font)
+        w, h = fm.horizontalAdvance(text) + fm.height() * 1.2, fm.height() * 1.5
+        rect = QRectF(center.x() - w / 2, center.y() - h / 2, w, h)
+        p.setPen(Qt.NoPen)
+        p.setBrush(bg)
+        p.drawRoundedRect(rect, h / 2, h / 2)
+        p.setFont(font)
+        p.setPen(fg)
+        p.drawText(rect, Qt.AlignCenter, text)
+        return rect
+
+    def _bar(self, p: QPainter, rect: QRectF, frac: float, color: QColor = ACCENT) -> None:
+        r = rect.height() / 2
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 40))
+        p.drawRoundedRect(rect, r, r)
+        if frac > 0:
+            done = QRectF(rect.x(), rect.y(), rect.width() * min(1.0, frac), rect.height())
+            p.setBrush(color)
+            p.drawRoundedRect(done, r, r)
+
+    def _background(self, p: QPainter) -> None:
+        w, h = self.width(), self.height()
+        g = QLinearGradient(0, 0, 0, h)
+        g.setColorAt(0, QColor(22, 14, 34))
+        g.setColorAt(1, QColor(10, 8, 16))
+        p.fillRect(self.rect(), g)
+        glow = QRadialGradient(QPointF(w * 0.5, h * 0.55), max(w, h) * 0.6)
+        glow.setColorAt(0, QColor(120, 40, 110, 70))
+        glow.setColorAt(1, QColor(0, 0, 0, 0))
+        p.fillRect(self.rect(), glow)
+
+    # ---- dibujo ----------------------------------------------------------
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        self._background(p)
+        w, h = float(self.width()), float(self.height())
+
+        if not self.has_song:
+            self._paint_idle(p, w, h)
+        else:
+            self._paint_header(p, w, h)
+            st = self.state
+            if self.finished:
+                self._paint_finished(p, w, h)
+            elif st is None or st.phase == NO_LYRICS:
+                self._paint_message(p, w, h, "Canción sin letra", "Disfruta de la música")
+            elif st.phase == UNSYNCED:
+                self._paint_message(p, w, h, "La letra aún no está sincronizada",
+                                    "Sincronízala en la pestaña Letra de la ventana principal")
+            elif st.phase == INTRO:
+                self._paint_intro(p, w, h, st)
+            elif st.phase == INSTRUMENTAL:
+                self._paint_instrumental(p, w, h, st)
+            elif st.phase == OUTRO:
+                self._paint_message(p, w, h, "♪", "Fin de la letra")
+            else:
+                self._paint_lines(p, w, h, st)
+            self._paint_next_badge(p, w, h)
+            if self.paused and not self.finished:
+                self._pill(p, QPointF(w / 2, h * 0.2), "En pausa · pulsa Espacio", _font(h * 0.03),
+                           QColor(0, 0, 0, 150), TEXT)
+        if self.osd and time.monotonic() < self.osd_until:
+            self._pill(p, QPointF(w / 2, h * 0.12), self.osd, _font(h * 0.032), QColor(200, 70, 160, 220), TEXT)
+        if self.show_hints:
+            self._text(p, QRectF(12, h - h * 0.06, w - 24, h * 0.05), HINTS, _font(max(11, h * 0.019), False),
+                       QColor(255, 255, 255, 140), shadow=False)
+        p.end()
+
+    def _paint_header(self, p: QPainter, w: float, h: float) -> None:
+        if self.duration > 0:
+            self._bar(p, QRectF(0, 0, w, max(3, h * 0.005)), self.t / self.duration)
+        pad = w * 0.025
+        title_f, small_f = _font(h * 0.032), _font(h * 0.024, False)
+        fm = QFontMetricsF(title_f)
+        title = fm.elidedText(self.title, Qt.ElideRight, w * 0.55)
+        self._text(p, QRectF(pad, h * 0.03, w * 0.6, fm.height()), title, title_f, TEXT,
+                   Qt.AlignLeft | Qt.AlignVCenter)
+        if self.artist:
+            self._text(p, QRectF(pad, h * 0.03 + fm.height(), w * 0.6, fm.height()), self.artist, small_f,
+                       MUTED, Qt.AlignLeft | Qt.AlignVCenter)
+        right = f"{fmt_secs(self.t)} / {fmt_secs(self.duration)}"
+        self._text(p, QRectF(w * 0.6, h * 0.03, w * 0.4 - pad, fm.height()), right, small_f, MUTED,
+                   Qt.AlignRight | Qt.AlignVCenter)
+        if self.singer:
+            f = _font(h * 0.026)
+            tw = QFontMetricsF(f).horizontalAdvance(f"Canta: {self.singer}")
+            self._pill(p, QPointF(w - pad - tw / 2 - h * 0.02, h * 0.03 + fm.height() * 1.55),
+                       f"Canta: {self.singer}", f, QColor(200, 70, 160, 200), TEXT)
+
+    def _paint_idle(self, p: QPainter, w: float, h: float) -> None:
+        self._text(p, QRectF(0, h * 0.18, w, h * 0.12), "Karaoke IA", _font(h * 0.09), ACCENT)
+        self._text(p, QRectF(0, h * 0.31, w, h * 0.06), "Elige una canción y pulsa «Cantar»",
+                   _font(h * 0.035, False), MUTED)
+        if self.upcoming:
+            self._text(p, QRectF(0, h * 0.45, w, h * 0.05), "Próximos turnos", _font(h * 0.032), TEXT)
+            f = _font(h * 0.03, False)
+            for i, (singer, song) in enumerate(self.upcoming[:5]):
+                line = f"{i + 1}.  {singer + ' · ' if singer else ''}{song}"
+                self._text(p, QRectF(0, h * (0.52 + i * 0.055), w, h * 0.05), line, f, MUTED)
+            self._text(p, QRectF(0, h * 0.84, w, h * 0.05), "Pulsa N para empezar el primer turno",
+                       _font(h * 0.028, False), TEXT)
+
+    def _paint_message(self, p: QPainter, w: float, h: float, big: str, small: str) -> None:
+        self._text(p, QRectF(0, h * 0.4, w, h * 0.1), big, _font(h * 0.06), TEXT)
+        self._text(p, QRectF(0, h * 0.52, w, h * 0.06), small, _font(h * 0.032, False), MUTED)
+
+    def _paint_intro(self, p: QPainter, w: float, h: float, st: ScreenState) -> None:
+        title_f = _font(h * 0.08 * min(1.0, self.text_scale + 0.1))
+        fm = QFontMetricsF(title_f)
+        title = fm.elidedText(self.title, Qt.ElideRight, w * 0.9)
+        self._text(p, QRectF(0, h * 0.3, w, h * 0.12), title, title_f, TEXT)
+        if self.artist:
+            self._text(p, QRectF(0, h * 0.42, w, h * 0.07), self.artist, _font(h * 0.045, False), MUTED)
+        if self.singer:
+            self._pill(p, QPointF(w / 2, h * 0.56), f"Canta: {self.singer}", _font(h * 0.036),
+                       ACCENT_DARK, TEXT)
+        left = st.gap_left or 0
+        first = self.timeline.first_start if self.timeline else None
+        self._text(p, QRectF(0, h * 0.64, w, h * 0.05), f"La letra empieza en {int(left) + 1} s",
+                   _font(h * 0.03, False), MUTED)
+        if first:
+            self._bar(p, QRectF(w * 0.35, h * 0.71, w * 0.3, h * 0.008), 1 - left / max(0.01, first))
+        if st.next_line is not None and self.timeline:
+            self._paint_line(p, w, h * 0.82, st.next_line, None, small=True)
+
+    def _paint_instrumental(self, p: QPainter, w: float, h: float, st: ScreenState) -> None:
+        self._text(p, QRectF(0, h * 0.36, w, h * 0.1), "♪   Instrumental   ♪", _font(h * 0.06), MUTED)
+        self._bar(p, QRectF(w * 0.3, h * 0.5, w * 0.4, h * 0.012), st.gap_progress or 0)
+        self._text(p, QRectF(0, h * 0.54, w, h * 0.05), f"La letra vuelve en {int(st.gap_left or 0)} s",
+                   _font(h * 0.03, False), MUTED)
+        if st.next_line is not None:
+            self._paint_line(p, w, h * 0.74, st.next_line, None, small=True)
+
+    def _paint_lines(self, p: QPainter, w: float, h: float, st: ScreenState) -> None:
+        ys = (h * 0.47, h * 0.66)
+        for slot, index in enumerate(st.slots):
+            if index is None:
+                continue
+            active = index == st.active
+            self._paint_line(p, w, ys[slot], index, self.t if active else None)
+            if active and st.countdown is not None:
+                self._paint_countdown(p, w, ys[slot], st.countdown)
+
+    def _line_font(self, w: float, h: float, text: str, small: bool) -> QFont:
+        px = h * (0.05 if small else 0.075) * self.text_scale
+        font = _font(px)
+        width = QFontMetricsF(font).horizontalAdvance(text)
+        limit = w * 0.92
+        if width > limit:  # la línea no cabe: se encoge hasta que quepa
+            font = _font(px * limit / width)
+        return font
+
+    def _paint_line(self, p: QPainter, w: float, y: float, index: int, t: float | None, small: bool = False) -> None:
+        tl = self.timeline
+        line = tl.lines[index]
+        sep = "" if self.language in CHAR_LANGUAGES else " "
+        words = [wd.text for wd in line.words] or [line.text]
+        text = sep.join(words)
+        font = self._line_font(w, self.height(), text, small)
+        fm = QFontMetricsF(font)
+        tw = fm.horizontalAdvance(text)
+        x0 = (w - tw) / 2
+        rect = QRectF(x0 - 4, y - fm.height() / 2, tw + 8, fm.height())
+        base = TEXT if t is not None else (TEXT_NEXT if not small else QColor(255, 255, 255, 120))
+        self._text(p, rect, text, font, base, Qt.AlignLeft | Qt.AlignVCenter)
+        if t is None:
+            return
+        # Hasta dónde llega el relleno: palabra a palabra, avanzando dentro de la palabra que suena
+        fills = tl.fill(index, t)
+        fill_x = 0.0
+        offset = 0
+        for i, word in enumerate(words):
+            start_x = fm.horizontalAdvance(text[:offset])
+            ww = fm.horizontalAdvance(word)
+            frac = fills[i] if i < len(fills) else 0.0
+            if frac <= 0:
+                break
+            fill_x = start_x + ww * frac
+            offset += len(word) + len(sep)
+        if fill_x <= 0:
+            return
+        p.save()
+        p.setClipRect(QRectF(rect.x(), rect.y() - 4, fill_x + 4, rect.height() + 8))
+        p.setFont(font)
+        p.setPen(ACCENT)
+        p.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter, text)
+        p.restore()
+
+    def _paint_countdown(self, p: QPainter, w: float, y: float, left: float) -> None:
+        """Tres puntos que se van apagando: 3, 2, 1… ¡a cantar!"""
+        h = self.height()
+        r = h * 0.014
+        gap = r * 3.2
+        lit = min(3, int(left) + 1)
+        cy = y - h * 0.075 * self.text_scale
+        for i in range(3):
+            cx = w / 2 + (i - 1) * gap
+            on = i < lit
+            p.setPen(Qt.NoPen)
+            p.setBrush(ACCENT if on else QColor(255, 255, 255, 50))
+            p.drawEllipse(QPointF(cx, cy), r, r)
+
+    def _paint_next_badge(self, p: QPainter, w: float, h: float) -> None:
+        if not self.next_turn or self.finished or not self.timeline:
+            return
+        left = self.timeline.time_to_end(self.t)
+        st = self.state
+        if left is None or left > 30 and not (st and st.phase == OUTRO):
+            return
+        singer, song = self.next_turn
+        text = f"Después: {singer + ' · ' if singer else ''}{song}"
+        f = _font(h * 0.024)
+        fm = QFontMetricsF(f)
+        text = fm.elidedText(text, Qt.ElideRight, w * 0.5)
+        tw = fm.horizontalAdvance(text)
+        self._pill(p, QPointF(w - w * 0.025 - tw / 2 - fm.height() * 0.6, h * 0.86), text, f,
+                   QColor(0, 0, 0, 140), TEXT)
+
+    def _paint_finished(self, p: QPainter, w: float, h: float) -> None:
+        if self.next_turn:
+            singer, song = self.next_turn
+            self._text(p, QRectF(0, h * 0.28, w, h * 0.06), "Siguiente turno", _font(h * 0.036, False), MUTED)
+            self._text(p, QRectF(0, h * 0.36, w, h * 0.12), singer or "Siguiente canción", _font(h * 0.09), ACCENT)
+            self._text(p, QRectF(0, h * 0.49, w, h * 0.07), song, _font(h * 0.045), TEXT)
+            if self.next_in is not None:
+                self._text(p, QRectF(0, h * 0.62, w, h * 0.05),
+                           f"Empieza en {int(self.next_in) + 1} s · N para empezar ya · Esc para parar",
+                           _font(h * 0.028, False), MUTED)
+                self._bar(p, QRectF(w * 0.35, h * 0.69, w * 0.3, h * 0.008),
+                          1 - self.next_in / NEXT_TURN_DELAY)
+            else:
+                self._text(p, QRectF(0, h * 0.62, w, h * 0.05), "Pulsa N para empezar",
+                           _font(h * 0.028, False), MUTED)
+        else:
+            self._text(p, QRectF(0, h * 0.38, w, h * 0.1), "¡Bravo!", _font(h * 0.09), ACCENT)
+            self._text(p, QRectF(0, h * 0.5, w, h * 0.06), "Añade canciones a los turnos para seguir cantando",
+                       _font(h * 0.032, False), MUTED)
+
+
+class KaraokeWindow(QWidget):
+    """Ventana de karaoke. `host` es la ventana principal (reproductor, turnos y mezclador)."""
+
+    closed = Signal()
+
+    def __init__(self, host, parent=None):
+        super().__init__(parent, Qt.Window)
+        self.host = host
+        self.setWindowTitle("Karaoke IA · Pantalla de karaoke")
+        self.resize(1280, 720)
+        self.setMinimumSize(640, 360)
+        self.setFocusPolicy(Qt.StrongFocus)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.canvas = KaraokeCanvas(self)
+        self.canvas.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.canvas.customContextMenuRequested.connect(self._menu)
+        layout.addWidget(self.canvas, 1)
+
+        self.mixer_frame = QFrame()
+        self.mixer_frame.setObjectName("karaokeMixer")
+        mv = QVBoxLayout(self.mixer_frame)
+        mv.setContentsMargins(8, 4, 8, 4)
+        self.mixer = MixerPanel(host.player, host.settings, compact=True)
+        self.mixer.changed.connect(lambda: host.mixer_changed(self.mixer))
+        mv.addWidget(self.mixer)
+        self.mixer_frame.hide()
+        layout.addWidget(self.mixer_frame)
+
+        self.canvas.text_scale = float(host.settings.karaoke_text_size or 1.0)
+        self._song_id: int | None = None
+        self._lyrics_key = None
+        self._labels: dict[int, str] = {}
+        self.timeline: Timeline | None = None
+        self._next_deadline: float | None = None
+        self._last_mouse = time.monotonic()
+        self._opened = time.monotonic()
+
+        self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.PreciseTimer)
+        self.timer.setInterval(16)
+        self.timer.timeout.connect(self.tick)
+
+    # ---- abrir, cerrar, pantallas ----------------------------------------
+    def open(self) -> None:
+        """Muestra la ventana; con dos pantallas, a pantalla completa en la que no tiene la app."""
+        if not self.isVisible():
+            screen = self._target_screen()
+            if screen is not None and screen is not self.host.screen():
+                self.setGeometry(screen.availableGeometry())
+                self.showFullScreen()
+            else:
+                self.show()
+        self.raise_()
+        self.activateWindow()
+        self._opened = time.monotonic()
+        self.timer.start()
+        self.tick()
+
+    def _target_screen(self):
+        screens = QGuiApplication.screens()
+        saved = self.host.settings.karaoke_screen
+        for s in screens:
+            if saved and s.name() == saved:
+                return s
+        main = self.host.screen()
+        others = [s for s in screens if s is not main]
+        return others[0] if others else main
+
+    def move_to_next_screen(self) -> None:
+        screens = QGuiApplication.screens()
+        if len(screens) < 2:
+            self.show_osd("Solo hay una pantalla conectada")
+            return
+        cur = self.screen()
+        nxt = screens[(screens.index(cur) + 1) % len(screens)] if cur in screens else screens[0]
+        if self.isFullScreen():
+            self.showNormal()
+        self.setGeometry(nxt.availableGeometry())
+        self.showFullScreen()
+        self.host.settings.karaoke_screen = nxt.name()
+        self.host.settings.save()
+        self.show_osd(f"Pantalla: {nxt.name()}")
+
+    def toggle_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
+        self.host.settings.karaoke_screen = self.screen().name() if self.screen() else ""
+        self.host.settings.save()
+
+    def closeEvent(self, event):
+        self.timer.stop()
+        self._next_deadline = None
+        self.setCursor(Qt.ArrowCursor)
+        self.closed.emit()
+        super().closeEvent(event)
+
+    # ---- mensajes en pantalla ------------------------------------------------
+    def show_osd(self, text: str, seconds: float = 1.6) -> None:
+        self.canvas.osd = text
+        self.canvas.osd_until = time.monotonic() + seconds
+        self.canvas.update()
+
+    # ---- cada fotograma ------------------------------------------------------
+    def _refresh_song(self) -> None:
+        song = self.host.loaded_song()
+        sid = song.id if song else None
+        key = (sid, self.host.lyrics_version)
+        if key == self._lyrics_key:
+            return
+        self._lyrics_key = key
+        self._labels = {}
+        if sid != self._song_id:
+            self._song_id = sid
+            self._next_deadline = None
+        c = self.canvas
+        c.has_song = song is not None
+        if song is None:
+            self.timeline = c.timeline = None
+            return
+        lyrics = song.load_lyrics()
+        self.timeline = c.timeline = Timeline(lyrics)
+        c.title = song.title
+        c.artist = song.artist or ""
+        c.language = (lyrics.language if lyrics else "") or song.language or ""
+        self.mixer.set_available(self.host.player.tracks.keys())
+        self.mixer.sync_from_player()
+
+    def _label(self, song_id: int) -> str:
+        """Nombre de la canción (guardado para no consultar la biblioteca 60 veces por segundo)."""
+        if len(self._labels) > 200:
+            self._labels.clear()
+        if song_id not in self._labels:
+            self._labels[song_id] = self.host.song_label(song_id)
+        return self._labels[song_id]
+
+    def tick(self) -> None:
+        self._refresh_song()
+        host, c = self.host, self.canvas
+        player = host.player
+        c.singer = host.now_singer if c.has_song else ""
+        nxt = host.turns.peek()
+        c.next_turn = (nxt.singer, self._label(nxt.song_id)) if nxt else None
+        c.upcoming = [(t.singer, self._label(t.song_id)) for t in host.turns.turns[:5]]
+        c.t = player.heard_time
+        c.duration = player.duration
+        c.paused = not player.playing
+        c.finished = bool(player.length) and player.position >= player.length and not player.playing
+        c.state = self.timeline.state(c.t) if self.timeline else None
+        # Al acabar la canción: cuenta atrás y siguiente turno
+        if c.finished and nxt is not None:
+            if self._next_deadline is None:
+                self._next_deadline = time.monotonic() + NEXT_TURN_DELAY
+            c.next_in = max(0.0, self._next_deadline - time.monotonic())
+            if c.next_in <= 0:
+                self._next_deadline = None
+                host.start_next_turn()
+        else:
+            if not c.finished:
+                self._next_deadline = None
+            c.next_in = None
+        idle = time.monotonic() - max(self._last_mouse, self._opened)
+        c.show_hints = idle < 4.0 or not c.has_song
+        if self.isFullScreen():
+            self.setCursor(Qt.BlankCursor if idle > 3.0 and not self.mixer_frame.isVisible() else Qt.ArrowCursor)
+        if self.mixer_frame.isVisible():
+            self.mixer.update_meters()
+        c.update()
+
+    # ---- ratón y teclado -----------------------------------------------------
+    def mouseMoveEvent(self, event):
+        self._last_mouse = time.monotonic()
+        super().mouseMoveEvent(event)
+
+    def event(self, ev):
+        if ev.type() in (ev.Type.HoverMove, ev.Type.MouseMove):
+            self._last_mouse = time.monotonic()
+        return super().event(ev)
+
+    def mouseDoubleClickEvent(self, event):
+        self.toggle_fullscreen()
+
+    def _actions(self) -> list:
+        h = self.host
+        return [
+            ("Pausa / seguir", "Espacio", h.toggle_play),
+            ("Voz guía sí / no", "G", self.toggle_guide),
+            ("Mezclador", "M", self.toggle_mixer),
+            ("Siguiente turno", "N", self.next_turn),
+            ("Volver al principio", "Inicio", lambda: h.seek_to(0)),
+            None,
+            ("Pantalla completa", "F11", self.toggle_fullscreen),
+            ("Llevar a la otra pantalla", "P", self.move_to_next_screen),
+            ("Letra más grande", "Ctrl++", lambda: self.change_text_size(+0.1)),
+            ("Letra más pequeña", "Ctrl+-", lambda: self.change_text_size(-0.1)),
+            None,
+            ("Cerrar la pantalla de karaoke", "", self.close),
+        ]
+
+    def _menu(self, pos) -> None:
+        menu = QMenu(self)
+        for item in self._actions():
+            if item is None:
+                menu.addSeparator()
+                continue
+            text, key, slot = item
+            act = QAction(f"{text}\t{key}" if key else text, menu)
+            act.triggered.connect(slot)
+            menu.addAction(act)
+        menu.exec(self.canvas.mapToGlobal(pos))
+
+    def keyPressEvent(self, event):
+        key, mods = event.key(), event.modifiers()
+        h = self.host
+        ctrl = bool(mods & Qt.ControlModifier)
+        if key == Qt.Key_Space:
+            h.toggle_play()
+        elif key == Qt.Key_G:
+            self.toggle_guide()
+        elif ctrl and key in (Qt.Key_Plus, Qt.Key_Equal):
+            self.change_text_size(+0.1)
+        elif ctrl and key == Qt.Key_Minus:
+            self.change_text_size(-0.1)
+        elif key in (Qt.Key_Plus, Qt.Key_Equal):
+            self.change_guide(+0.05)
+        elif key == Qt.Key_Minus:
+            self.change_guide(-0.05)
+        elif key == Qt.Key_Up:
+            self.change_master(+0.05)
+        elif key == Qt.Key_Down:
+            self.change_master(-0.05)
+        elif key == Qt.Key_Left:
+            h.seek_to(h.player.time - 5)
+        elif key == Qt.Key_Right:
+            h.seek_to(h.player.time + 5)
+        elif key == Qt.Key_Home:
+            h.seek_to(0)
+        elif key == Qt.Key_M:
+            self.toggle_mixer()
+        elif key == Qt.Key_N:
+            self.next_turn()
+        elif key in (Qt.Key_F11, Qt.Key_F):
+            self.toggle_fullscreen()
+        elif key == Qt.Key_P:
+            self.move_to_next_screen()
+        elif key == Qt.Key_Escape:
+            if self._next_deadline is not None:
+                self._next_deadline = None
+                self.canvas.next_in = None
+                self.show_osd("Siguiente turno en espera: pulsa N para empezar")
+            elif self.isFullScreen():
+                self.showNormal()
+            else:
+                self.close()
+        else:
+            super().keyPressEvent(event)
+            return
+        self._last_mouse = time.monotonic()
+        self.tick()
+
+    # ---- acciones ------------------------------------------------------------
+    def next_turn(self) -> None:
+        if self.host.turns.peek() is None:
+            self.show_osd("No hay más turnos")
+            return
+        self._next_deadline = None
+        self.host.start_next_turn()
+
+    def toggle_guide(self) -> None:
+        p = self.host.player
+        if "vocals" not in p.tracks:
+            self.show_osd("Esta canción no tiene las pistas separadas")
+            return
+        p.set_mute("vocals", not p.mutes.get("vocals", False))
+        self.host.mixer_changed(None)
+        self.show_osd("Voz guía apagada" if p.mutes.get("vocals") else
+                      f"Voz guía al {int(round(p.gains.get('vocals', 1.0) * 100))} %")
+
+    def change_guide(self, delta: float) -> None:
+        p = self.host.player
+        if "vocals" not in p.tracks:
+            self.show_osd("Esta canción no tiene las pistas separadas")
+            return
+        gain = max(0.0, min(1.5, round(p.gains.get("vocals", 1.0) + delta, 2)))
+        p.set_gain("vocals", gain)
+        p.set_mute("vocals", False)
+        self.host.mixer_changed(None)
+        self.show_osd(f"Voz guía al {int(round(gain * 100))} %")
+
+    def change_master(self, delta: float) -> None:
+        p = self.host.player
+        p.set_master(max(0.0, min(1.5, round(p.master + delta, 2))))
+        self.host.mixer_changed(None)
+        self.show_osd(f"Volumen general al {int(round(p.master * 100))} %")
+
+    def change_text_size(self, delta: float) -> None:
+        s = max(0.6, min(1.8, round(self.canvas.text_scale + delta, 2)))
+        self.canvas.text_scale = s
+        self.host.settings.karaoke_text_size = s
+        self.host.settings.save()
+        self.show_osd(f"Tamaño de la letra {int(round(s * 100))} %")
+
+    def toggle_mixer(self) -> None:
+        show = not self.mixer_frame.isVisible()
+        self.mixer_frame.setVisible(show)
+        if show:
+            self.mixer.set_available(self.host.player.tracks.keys())
+            self.mixer.sync_from_player()
+        self.setFocus()

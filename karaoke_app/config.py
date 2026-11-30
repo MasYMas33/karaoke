@@ -36,6 +36,15 @@ STEM_NAMES = ["vocals", "backing", "drums", "bass", "other"]
 REQUIRED_STEMS = ["vocals", "drums", "bass", "other"]
 STEM_LABELS = {"vocals": "Voz", "backing": "Coros", "drums": "Batería", "bass": "Bajo", "other": "Otros"}
 
+# Mezclas de serie (volumen de cada pista; las que no salen quedan al 100 %)
+MIX_PRESETS = {
+    "Karaoke (voz guía baja)": {"vocals": 0.15, "backing": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
+    "Sin voz": {"vocals": 0.0, "backing": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
+    "Sin voz ni coros": {"vocals": 0.0, "backing": 0.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
+    "Ensayo (voz guía alta)": {"vocals": 0.6, "backing": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
+    "Original (todo al 100 %)": {"vocals": 1.0, "backing": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
+}
+
 # Modos de separación. La voz se saca con RoFormer (mejor calidad) y el resto con Demucs.
 SEPARATION_MODES = {
     "karaoke": "RoFormer Karaoke + Demucs: voz principal aparte, coros en su propia pista (recomendado)",
@@ -61,6 +70,10 @@ class Settings:
     device: str = "auto"  # auto | cuda | cpu
     output_device: str = ""  # nombre "API :: dispositivo"; vacío = predeterminado
     stem_volumes: dict = field(default_factory=lambda: {"vocals": 0.15})
+    master_volume: float = 1.0
+    mix_presets: dict = field(default_factory=dict)  # mezclas propias: nombre -> {pista: volumen}
+    karaoke_text_size: float = 1.0  # tamaño de la letra en la pantalla de karaoke (0.6..1.8)
+    karaoke_screen: str = ""        # nombre de la pantalla donde se abrió el karaoke la última vez
     auto_lyrics: bool = True      # al terminar de separar, buscar y sincronizar la letra
     search_online: bool = True    # buscar la letra en LRCLIB / lyrics.ovh
     auto_transcribe: bool = True  # si no aparece, transcribirla de la voz con Whisper
