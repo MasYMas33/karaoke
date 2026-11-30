@@ -31,6 +31,7 @@ from PySide6.QtGui import (
     QFont,
     QFontMetricsF,
     QGuiApplication,
+    QImage,
     QLinearGradient,
     QPainter,
     QPen,
@@ -140,17 +141,54 @@ class KaraokeCanvas(QWidget):
         self.bgm_title = ""        # tema que suena entre turnos
 
     # ---- utilidades de dibujo ---------------------------------------------
+    # Qt no guarda en caché las letras grandes (más de 64 px): cada drawText de la letra del
+    # karaoke se dibujaba trazo a trazo, unos 2 ms cada vez y ~30 ms por fotograma a 1080p.
+    # Cada texto se dibuja una vez en una imagen y luego solo se copia.
+    _TEXT_CACHE_MAX = 64
+
+    def _text_image(self, rect: QRectF, text: str, font: QFont, color: QColor, align, shadow: bool):
+        """(imagen, x, y) con el texto tal cual lo dibujaría drawText en `rect` (con su sombra)."""
+        dpr = max(1.0, self.devicePixelRatioF())
+        # Esquina en píxeles reales enteros: la imagen se copia sin reescalar ni emborronar
+        x0 = math.floor(rect.x() * dpr) / dpr
+        y0 = math.floor(rect.y() * dpr) / dpr
+        fx, fy = rect.x() - x0, rect.y() - y0
+        off = max(1.5, font.pixelSize() / 22) if shadow else 0.0
+        key = (text, font.key(), color.rgba(), int(align), round(rect.width(), 2), round(rect.height(), 2),
+               shadow, round(fx * dpr * 4), round(fy * dpr * 4), dpr)
+        cache = self.__dict__.setdefault("_text_cache", {})
+        hit = cache.pop(key, None)
+        if hit is None:
+            wpx = max(1, int(math.ceil((fx + rect.width() + off + 1) * dpr)))
+            hpx = max(1, int(math.ceil((fy + rect.height() + off * 1.3 + 1) * dpr)))
+            img = QImage(wpx, hpx, QImage.Format_ARGB32_Premultiplied)
+            img.setDevicePixelRatio(dpr)
+            img.fill(0)
+            q = QPainter(img)
+            q.setRenderHint(QPainter.Antialiasing)
+            q.setRenderHint(QPainter.TextAntialiasing)
+            q.setFont(font)
+            local = QRectF(fx, fy, rect.width(), rect.height())
+            if shadow:
+                q.setPen(SHADOW)
+                q.drawText(local.translated(off, off * 1.3), align, text)
+            q.setPen(color)
+            q.drawText(local, align, text)
+            q.end()
+            hit = img
+            while len(cache) >= self._TEXT_CACHE_MAX:
+                cache.pop(next(iter(cache)))
+        cache[key] = hit  # el más reciente al final
+        return hit, x0, y0
+
     def _text(self, p: QPainter, rect: QRectF, text: str, font: QFont, color: QColor,
               align=Qt.AlignCenter, shadow: bool = True) -> None:
-        p.setFont(font)
         if "\n" not in text and rect.width() > 0:  # que no se salga del hueco (p. ej. junto al QR)
             text = QFontMetricsF(font).elidedText(text, Qt.ElideRight, rect.width())
-        if shadow:
-            off = max(1.5, font.pixelSize() / 22)
-            p.setPen(SHADOW)
-            p.drawText(rect.translated(off, off * 1.3), align, text)
-        p.setPen(color)
-        p.drawText(rect, align, text)
+        if not text:
+            return
+        img, x0, y0 = self._text_image(rect, text, font, color, align, shadow)
+        p.drawImage(QPointF(x0, y0), img)
 
     def _pill(self, p: QPainter, center: QPointF, text: str, font: QFont, bg: QColor, fg: QColor) -> QRectF:
         fm = QFontMetricsF(font)
@@ -180,12 +218,29 @@ class KaraokeCanvas(QWidget):
         if img is not None and not img.isNull():
             self._video_background(p, img, w, h)
             return
+        # Fondo animado: luces que se mueven despacio y laten con la música. Son degradados muy
+        # suaves: se pintan a un cuarto de resolución y se amplían (16 veces menos píxeles que
+        # rellenar en cada fotograma, y a la vista es igual).
+        self._glow = self._glow * 0.85 + min(1.0, self.level * 1.4) * 0.15
+        k = self.BG_SCALE
+        small = QImage(max(1, math.ceil(w / k)), max(1, math.ceil(h / k)), QImage.Format_RGB32)
+        q = QPainter(small)
+        q.scale(1 / k, 1 / k)
+        self._paint_lights(q, w, h)
+        q.end()
+        p.save()
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.drawImage(QRectF(0, 0, small.width() * k, small.height() * k), small)
+        p.restore()
+
+    BG_SCALE = 4
+
+    def _paint_lights(self, p: QPainter, w: float, h: float) -> None:
+        rect = QRectF(0, 0, w, h)
         g = QLinearGradient(0, 0, 0, h)
         g.setColorAt(0, QColor(22, 14, 34))
         g.setColorAt(1, QColor(10, 8, 16))
-        p.fillRect(self.rect(), g)
-        # Fondo animado: luces que se mueven despacio y laten con la música
-        self._glow = self._glow * 0.85 + min(1.0, self.level * 1.4) * 0.15
+        p.fillRect(rect, g)
         now = time.monotonic()
         lights = ((QColor(150, 50, 140), 0.11, 0.0, 0.62), (QColor(70, 60, 180), 0.07, 2.1, 0.5),
                   (QColor(200, 70, 110), 0.05, 4.2, 0.42))
@@ -197,7 +252,7 @@ class KaraokeCanvas(QWidget):
             c.setAlpha(int(45 + 70 * self._glow))
             glow.setColorAt(0, c)
             glow.setColorAt(1, QColor(0, 0, 0, 0))
-            p.fillRect(self.rect(), glow)
+            p.fillRect(rect, glow)
 
     def _video_background(self, p: QPainter, img, w: float, h: float) -> None:
         """El vídeo llenando la pantalla (recortando lo que sobre) y oscurecido para leer la letra."""
@@ -672,9 +727,8 @@ class KaraokeCanvas(QWidget):
             return
         p.save()
         p.setClipRect(QRectF(rect.x(), rect.y() - 4, fill_x + 4, rect.height() + 8))
-        p.setFont(font)
-        p.setPen(ACCENT)
-        p.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter, text)
+        img, x0, y0 = self._text_image(rect, text, font, ACCENT, Qt.AlignLeft | Qt.AlignVCenter, False)
+        p.drawImage(QPointF(x0, y0), img)
         p.restore()
 
     def _paint_countdown(self, p: QPainter, w: float, y: float, left: float) -> None:
