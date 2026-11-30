@@ -99,7 +99,7 @@ class TurnsPanel(QWidget):
             warn = ""
             if song and not (song.has_stems() and song.lyrics_status == lib.LYR_SYNCED):
                 warn = "\n   ⚠ sin analizar del todo" if not song.has_stems() else "\n   ⚠ letra sin sincronizar"
-            who = turn.singer or "Sin nombre"
+            who = (turn.singer or "Sin nombre") + ("  📱" if turn.guest else "")
             item = QListWidgetItem(f"{i + 1}. {who}\n   {name}{warn}")
             item.setData(Qt.UserRole, i)
             item.setToolTip(f"{who} canta {name}")

@@ -49,6 +49,9 @@ from ..singing import SingSession
 from .. import transform
 from ..separation import device_description
 from ..turns import TurnQueue
+from .. import party
+from ..bgm import BackgroundMusic
+from .party_panel import PartyBox, PartyDialog
 from .folders import FolderScanner, FoldersDialog, QueuePanel
 from .karaoke_screen import KaraokeWindow
 from .mixer import MixerPanel, StemStrip  # noqa: F401  (StemStrip: compatibilidad)
@@ -374,6 +377,15 @@ class MainWindow(QMainWindow):
         self.lyrics_version = 0                    # sube cada vez que cambia una letra
         self.turns = TurnQueue()
         self.now_singer = ""
+        # Modo fiesta y música entre turnos (0.12)
+        self.party_state = party.PartyState()
+        self.party_server: party.PartyServer | None = None
+        self._party_qr_cache: tuple[str, list] | None = None
+        self._party_labels: dict[int, str] = {}
+        self._party_ticks = 0
+        self._party_dialog: PartyDialog | None = None
+        self.bgm = BackgroundMusic(self.player, settings,
+                                   sources=lambda: [s.original_path for s in self.library.all_songs()])
         self.karaoke: KaraokeWindow | None = None
         self.progress_by_song: dict[int, tuple[float, str]] = {}
         self.lyrics_progress: dict[int, tuple[float, str]] = {}
@@ -412,6 +424,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(300, lambda: self.set_mic_enabled(True))
         if self.settings.music_folders:
             QTimer.singleShot(500, self.scan_music_folders)
+        if self.settings.party_enabled:
+            QTimer.singleShot(700, lambda: self.set_party(True, ask_firewall=False))
 
     # ---- construcción ----------------------------------------------------
     # Distribución inspirada en las apps de karaoke (KaraFun, Singa): menú lateral, contenido en el
@@ -808,6 +822,10 @@ class MainWindow(QMainWindow):
         self.turns_panel.start_requested.connect(self.start_next_turn)
         self.turns_panel.add_requested.connect(self.add_turns_selected)
         self.turns_panel.changed.connect(self._turns_changed)
+        self.party_box = PartyBox()
+        self.party_box.toggled.connect(self.set_party)
+        self.party_box.options_requested.connect(self.open_party_dialog)
+        self.turns_panel.layout().insertWidget(1, self.party_box)
         self.side_stack.addWidget(self.queue_panel)
         self.side_stack.addWidget(self.info_panel)
         self.side_stack.addWidget(self.turns_panel)
@@ -899,6 +917,10 @@ class MainWindow(QMainWindow):
         selected = self.selected_ids()
         everything = self.library.all_songs()
         ready_n = sum(1 for s in everything if self._is_analyzed(s))
+        if self.party_running():  # lo que se puede buscar desde los móviles
+            self.party_state.set_catalog([party.CatalogSong(s.id, s.title, s.artist or "", s.duration or 0.0)
+                                          for s in everything if self._is_analyzed(s)])
+            self._party_labels = {}
         todo_n = len(everything) - ready_n
         self.nav_todo.setText(f"Por analizar   {todo_n}" if todo_n else "Por analizar")
         self.nav_ready.setText(f"Analizadas   {ready_n}" if ready_n else "Analizadas")
@@ -1525,6 +1547,11 @@ class MainWindow(QMainWindow):
 
     def _tick(self) -> None:
         self._poll_tone()
+        self._party_tick()
+        p = self.player
+        between = (self.karaoke is not None and self.karaoke.isVisible() and not p.playing
+                   and (not p.tracks or p.position == 0 or p.position >= p.length))
+        self.bgm.update(between)
         self.singing.set_song(self.loaded_song(), self.now_singer)
         self.singing.update()
         if self.pages.currentWidget() is self.mic_panel:
@@ -1794,6 +1821,128 @@ class MainWindow(QMainWindow):
         self.turns_panel.refresh()
         n = len(self.turns)
         self.btn_side_turns.setText(f"Turnos · {n}" if n else "Turnos")
+        self._publish_party()
+
+    # ---- modo fiesta (0.12) -------------------------------------------------------
+    def party_running(self) -> bool:
+        return self.party_server is not None and self.party_server.running
+
+    def party_error(self) -> str:
+        return self.party_server.error if self.party_server is not None else ""
+
+    def party_url(self, local: bool = False) -> str:
+        if not self.party_running():
+            return ""
+        if local:
+            return self.party_server.url("127.0.0.1")
+        ips = party.lan_ips()
+        ip = self.settings.party_ip if self.settings.party_ip in ips else (ips[0] if ips else "127.0.0.1")
+        return self.party_server.url(ip)
+
+    def party_qr(self) -> tuple[list | None, str]:
+        """(módulos del QR, dirección) para la pantalla de karaoke; (None, "") si está apagado."""
+        url = self.party_url()
+        if not url:
+            return None, ""
+        if self._party_qr_cache is None or self._party_qr_cache[0] != url:
+            try:
+                self._party_qr_cache = (url, party.qr_matrix(url))
+            except Exception:  # sin segno: se ve la dirección pero no el código
+                self._party_qr_cache = (url, None)
+        return self._party_qr_cache[1], url
+
+    def set_party(self, on: bool, ask_firewall: bool = True) -> None:
+        s = self.settings
+        if on:
+            if self.party_server is None:
+                self.party_server = party.PartyServer(self.party_state, int(s.party_port or party.DEFAULT_PORT))
+            if ask_firewall and party.firewall_rule_exists() is False:
+                answer = QMessageBox.question(
+                    self, "Modo fiesta",
+                    "Para que los móviles puedan entrar, el firewall de Windows tiene que dejar pasar la "
+                    "conexión desde tu red de casa.\n\n¿Lo permito ahora? Windows te pedirá permiso de "
+                    "administrador una sola vez.")
+                if answer == QMessageBox.Yes:
+                    party.allow_in_firewall(int(s.party_port or party.DEFAULT_PORT))
+            if not self.party_server.start():
+                QMessageBox.warning(self, "Modo fiesta", self.party_server.error)
+                on = False
+            else:
+                self._publish_catalog()
+                self.party_settings_changed()
+        elif self.party_server is not None:
+            self.party_server.stop()
+        s.party_enabled = on
+        s.save()
+        self.party_box.set_state(on, self.party_url())
+        if self._party_dialog is not None and self._party_dialog.isVisible():
+            self._party_dialog.on.blockSignals(True)
+            self._party_dialog.on.setChecked(on)
+            self._party_dialog.on.blockSignals(False)
+            self._party_dialog.refresh()
+        if on:
+            self.statusBar().showMessage(f"Modo fiesta: los móviles entran en {self.party_url()}", 10000)
+
+    def open_party_dialog(self) -> None:
+        if self._party_dialog is None:
+            self._party_dialog = PartyDialog(self)
+        self._party_dialog.on.blockSignals(True)
+        self._party_dialog.on.setChecked(self.party_running())
+        self._party_dialog.on.blockSignals(False)
+        self._party_dialog.refresh()
+        self._party_dialog.show()
+        self._party_dialog.raise_()
+
+    def party_settings_changed(self) -> None:
+        self._publish_party()
+        if self.party_running():
+            self.party_box.set_state(True, self.party_url())
+
+    def _publish_catalog(self) -> None:
+        """Las canciones listas para cantar (lo que se puede buscar desde el móvil)."""
+        if not self.party_running():
+            return
+        songs = [party.CatalogSong(s.id, s.title, s.artist or "", s.duration or 0.0)
+                 for s in self.library.all_songs() if self._is_analyzed(s)]
+        self.party_state.set_catalog(songs)
+        self._party_labels = {}
+
+    def _party_label(self, song_id: int) -> str:
+        if song_id not in self._party_labels:
+            song = self.library.get(song_id)
+            self._party_labels[song_id] = (f"{song.title} ({song.artist})" if song and song.artist
+                                           else song.title if song else "(canción borrada)")
+        return self._party_labels[song_id]
+
+    def _publish_party(self) -> None:
+        if not self.party_running():
+            return
+        song = self.loaded_song()
+        now = ({"cantante": self.now_singer, "cancion": self._party_label(song.id)}
+               if song is not None and self.player.playing else None)
+        turns = [{"uid": t.uid, "cantante": t.singer, "cancion": self._party_label(t.song_id), "guest": t.guest}
+                 for t in self.turns.turns]
+        s = self.settings
+        self.party_state.publish(now, turns, open_=bool(s.party_open), max_per_guest=int(s.party_max_turns))
+
+    def _party_tick(self) -> None:
+        if not self.party_running():
+            return
+        changed = False
+        for req in self.party_state.take_requests():
+            if req.kind == "add" and self.library.get(req.song_id) is not None:
+                self.turns.add(req.song_id, req.singer, guest=req.guest)
+                self.statusBar().showMessage(f"Desde el móvil: {req.singer} se apunta a "
+                                             f"{self._party_label(req.song_id)}", 8000)
+                changed = True
+            elif req.kind == "remove":
+                changed = self.turns.remove_uid(req.uid, req.guest) or changed
+        if changed:
+            self._turns_changed()  # también publica
+            return
+        self._party_ticks += 1
+        if self._party_ticks % 5 == 0:  # cada medio segundo: lo que suena y la cola
+            self._publish_party()
 
     # ---- señales de la cola ----------------------------------------------
     def _on_progress(self, song_id: int, kind: str, frac: float, msg: str) -> None:
@@ -1856,6 +2005,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.timer.stop()
+        if self.party_server is not None:
+            self.party_server.stop()
+        self.bgm.stop()
         if self.karaoke is not None:
             self.karaoke.close()
         self.player.stop()

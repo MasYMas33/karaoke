@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14121c">
+<title>Karaoke IA · Apúntate</title>
+<style>
+  :root {
+    --bg: #14121c; --panel: #1f1c2b; --line: #2e2a40; --text: #f4f2fa; --muted: #a29cb8;
+    --accent: #e0479e; --accent-2: #ff7ac2; --ok: #3ccf8e; --warn: #f2b84b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { padding: 0 16px calc(84px + env(safe-area-inset-bottom)); max-width: 640px; margin: 0 auto; }
+  header { padding: 18px 0 10px; }
+  h1 { font-size: 22px; margin: 0; }
+  h1 span { color: var(--accent-2); }
+  .now { margin-top: 10px; padding: 12px 14px; border-radius: 12px; background: var(--panel);
+    border: 1px solid var(--line); }
+  .now small { color: var(--muted); display: block; font-size: 13px; }
+  .now b { font-size: 17px; }
+  label { display: block; font-size: 14px; color: var(--muted); margin: 14px 0 6px; }
+  input { width: 100%; font: inherit; font-size: 17px; color: var(--text); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 12px; padding: 13px 14px; outline: none; }
+  input:focus { border-color: var(--accent); }
+  .closed { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: #3a2b12;
+    color: var(--warn); display: none; }
+  ul { list-style: none; padding: 0; margin: 12px 0 0; }
+  li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  li .txt { flex: 1; min-width: 0; }
+  li .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  li .a { color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  li.mine { background: rgba(224, 71, 158, .12); border-radius: 10px; padding-left: 10px; padding-right: 10px; }
+  .num { width: 28px; text-align: center; color: var(--muted); font-weight: 700; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 11px 14px;
+    min-height: 44px; cursor: pointer; color: #fff; background: var(--accent); white-space: nowrap; }
+  button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+  button:disabled { opacity: .5; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+  .empty { color: var(--muted); text-align: center; padding: 28px 8px; }
+  nav { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 8px; justify-content: center;
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: rgba(20, 18, 28, .96);
+    border-top: 1px solid var(--line); }
+  nav button { flex: 1; max-width: 300px; background: var(--panel); color: var(--muted); border: 1px solid var(--line); }
+  nav button[aria-selected="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
+  #toast { position: fixed; left: 16px; right: 16px; bottom: calc(80px + env(safe-area-inset-bottom));
+    max-width: 608px; margin: 0 auto; padding: 13px 16px; border-radius: 12px; background: #2b2740;
+    border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,.4); display: none; }
+  #toast.ok { border-color: var(--ok); }
+  #toast.err { border-color: var(--warn); }
+  .hidden { display: none !important; }
+  @media (prefers-reduced-motion: no-preference) { #toast { transition: opacity .2s; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Karaoke <span>IA</span></h1>
+  <div class="now" id="now"><small>Ahora</small><b id="nowText">Nadie está cantando todavía</b></div>
+  <div class="closed" id="closed">La cola está cerrada ahora mismo. Vuelve a probar en un rato.</div>
+</header>
+
+<main>
+  <section id="tabBuscar">
+    <label for="name">Tu nombre</label>
+    <input id="name" maxlength="24" autocomplete="nickname" placeholder="Ej.: Lucía">
+    <label for="q">Busca una canción</label>
+    <input id="q" type="search" autocomplete="off" placeholder="Título o artista">
+    <ul id="results"></ul>
+  </section>
+  <section id="tabCola" class="hidden">
+    <ul id="queue"></ul>
+  </section>
+</main>
+
+<nav role="tablist">
+  <button role="tab" id="btnBuscar" aria-selected="true">Buscar</button>
+  <button role="tab" id="btnCola" aria-selected="false">Cola</button>
+</nav>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+};
+function randomId() {
+  const a = new Uint8Array(12);
+  (window.crypto || window.msCrypto).getRandomValues(a);
+  return Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+let guest = store.get("karaoke-invitado");
+if (!guest) { guest = randomId(); store.set("karaoke-invitado", guest); }
+$("name").value = store.get("karaoke-nombre");
+$("name").addEventListener("input", () => store.set("karaoke-nombre", $("name").value.trim()));
+
+let toastTimer = 0;
+function toast(text, ok) {
+  const t = $("toast");
+  t.textContent = text;
+  t.className = ok ? "ok" : "err";
+  t.style.display = "block";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.style.display = "none"; }, 4500);
+}
+
+function fmt(secs) {
+  if (!secs) return "";
+  return Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
+}
+
+function row(main, sub, button, extraClass) {
+  const li = document.createElement("li");
+  if (extraClass) li.className = extraClass;
+  const txt = document.createElement("div");
+  txt.className = "txt";
+  const t = document.createElement("div"); t.className = "t"; t.textContent = main;
+  const a = document.createElement("div"); a.className = "a"; a.textContent = sub;
+  txt.append(t, a);
+  li.append(txt);
+  if (button) li.append(button);
+  return li;
+}
+
+function empty(list, text) {
+  const li = document.createElement("li");
+  li.className = "empty";
+  li.textContent = text;
+  list.replaceChildren(li);
+}
+
+async function api(path, body) {
+  const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(Object.assign({ invitado: guest }, body)) } : {};
+  const r = await fetch(path, opts);
+  return r.json();
+}
+
+// ---- buscar ----
+let searchTimer = 0, lastQuery = null, isOpen = true;
+async function search() {
+  const q = $("q").value.trim();
+  if (q === lastQuery) return;
+  lastQuery = q;
+  try {
+    const data = await api("/api/buscar?q=" + encodeURIComponent(q));
+    if (q !== lastQuery) return;
+    const list = $("results");
+    if (!data.canciones.length) {
+      empty(list, q ? "No hay ninguna canción con «" + q + "». Prueba con otra palabra." :
+                      "Todavía no hay canciones listas para cantar.");
+      return;
+    }
+    list.replaceChildren(...data.canciones.map((s) => {
+      const b = document.createElement("button");
+      b.textContent = "Cantar";
+      b.disabled = !isOpen;
+      b.setAttribute("aria-label", "Cantar " + s.titulo);
+      b.addEventListener("click", () => signUp(s, b));
+      return row(s.titulo, [s.artista, fmt(s.duracion)].filter(Boolean).join(" · "), b);
+    }));
+  } catch (e) {
+    toast("No se puede conectar con el karaoke. ¿Sigues en la misma wifi?", false);
+    lastQuery = null;
+  }
+}
+$("q").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(search, 250); });
+
+async function signUp(song, button) {
+  const name = $("name").value.trim();
+  if (!name) {
+    toast("Escribe primero tu nombre.", false);
+    $("name").focus();
+    return;
+  }
+  button.disabled = true;
+  try {
+    const r = await api("/api/apuntarse", { nombre: name, cancion: song.id });
+    toast(r.mensaje, r.ok);
+    if (r.ok) refresh();
+  } catch (e) {
+    toast("No se ha podido apuntar. Inténtalo otra vez.", false);
+  } finally {
+    button.disabled = !isOpen;
+  }
+}
+
+// ---- cola ----
+async function removeTurn(uid) {
+  try {
+    const r = await api("/api/quitar", { turno: uid });
+    toast(r.mensaje, r.ok);
+    refresh();
+  } catch (e) {
+    toast("No se ha podido quitar. Inténtalo otra vez.", false);
+  }
+}
+
+async function refresh() {
+  let data;
+  try {
+    data = await api("/api/estado?invitado=" + guest);
+  } catch (e) { return; }
+  const now = data.ahora;
+  $("nowText").textContent = now ? (now.cantante ? now.cantante + " · " : "") + now.cancion
+                                 : "Nadie está cantando todavía";
+  if (isOpen !== data.abierto) {
+    isOpen = data.abierto;
+    lastQuery = null; search();
+  }
+  $("closed").style.display = data.abierto ? "none" : "block";
+  const mine = data.turnos.filter((t) => t.mio).length;
+  $("btnCola").textContent = "Cola" + (data.turnos.length ? " · " + data.turnos.length : "");
+  const list = $("queue");
+  if (!data.turnos.length) {
+    empty(list, "No hay nadie esperando. ¡Apúntate!");
+    return;
+  }
+  list.replaceChildren(...data.turnos.map((t, i) => {
+    let b = null;
+    if (t.mio && t.uid) {
+      b = document.createElement("button");
+      b.className = "ghost";
+      b.textContent = "Quitar";
+      b.setAttribute("aria-label", "Quitar mi turno de " + t.cancion);
+      b.addEventListener("click", () => removeTurn(t.uid));
+    }
+    const li = row(t.cantante || "Sin nombre", t.cancion, b, t.mio ? "mine" : "");
+    const n = document.createElement("div"); n.className = "num"; n.textContent = i + 1;
+    li.prepend(n);
+    return li;
+  }));
+  if (mine) $("btnCola").textContent += " (tú: " + mine + ")";
+}
+
+// ---- pestañas ----
+function show(tab) {
+  const cola = tab === "cola";
+  $("tabCola").classList.toggle("hidden", !cola);
+  $("tabBuscar").classList.toggle("hidden", cola);
+  $("btnCola").setAttribute("aria-selected", String(cola));
+  $("btnBuscar").setAttribute("aria-selected", String(!cola));
+  if (cola) refresh();
+}
+$("btnBuscar").addEventListener("click", () => show("buscar"));
+$("btnCola").addEventListener("click", () => show("cola"));
+
+search();
+refresh();
+setInterval(refresh, 4000);
+</script>
+</body>
+</html>
