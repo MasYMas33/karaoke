@@ -139,6 +139,16 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 
 ![Letra con contorno y alto contraste](docs/captura_letra_contraste.png)
 
+### Más rápida sin perder calidad (0.14)
+- Demucs pasa varios trozos de la canción a la vez por la GPU: el resultado es el mismo que trozo a trozo (comprobado en las pruebas) y separar dos veces la misma canción da exactamente las mismas pistas.
+- RoFormer trabaja en memoria (sin copias en FLAC intermedias) y en media precisión en la GPU, como lo ejecutan los autores del modelo.
+- Las pistas se guardan en paralelo; el volumen y la guía de tono se calculan en segundo plano mientras la GPU sigue con la cola.
+- Letra: la voz se lee una sola vez, el alineado palabra a palabra es más rápido con idéntico resultado y Whisper escucha 8 trozos a la vez.
+- Biblioteca: con 1000 canciones, refrescar la lista pasa de 51 s a 0,2 s (antes se congelaba en cada cambio de estado).
+- Pantalla de karaoke: cada fotograma a 1080p pasa de 30-64 ms a unos 4 ms (la letra se dibuja una vez y se reutiliza).
+- La ventana sale sin esperar a cargar el motor de IA.
+- `herramientas/medir_velocidad.py` mide antes/después en la GPU real y la diferencia de sonido en dB.
+
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
 
