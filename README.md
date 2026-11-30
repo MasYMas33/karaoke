@@ -1,12 +1,22 @@
-# Karaoke IA (versión 0.4 – fases 1 y 2)
+# Karaoke IA (versión 0.6 – fases 1 y 2)
 
 Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
 El plan completo está en [PLAN.md](PLAN.md).
 
-![Ventana principal con la letra sincronizada](docs/captura_fase2.png)
+![Ventana principal](docs/captura_interfaz.png)
+
+## La ventana
+Organizada como las apps de karaoke conocidas (KaraFun, Singa):
+- **Menú lateral** a la izquierda: la biblioteca en dos partes, **Por analizar** y **Analizadas** (pistas separadas y letra terminada, listas para cantar), con cuántas hay en cada una; **Canción** (letra y mezclador de la canción elegida), **Añadir música** (carpetas o archivos sueltos), el estado del motor de IA, **Ajustes** y **Buscar actualizaciones**.
+- **Biblioteca** en el centro: buscador, filtro (sin analizar, en cola, listas, con errores) y los botones **Añadir a la cola**, **Analizar primero**, **Analizar todo lo pendiente** y **Más acciones**. Los estados van en color: verde listo, rosa en cola o en marcha, rojo error.
+- **Marcar varias canciones** con las casillas (o **Marcar todas**; con Mayúsculas + clic marcas un tramo entero) y añadirlas de golpe con **Añadir N a la cola** o **Analizarlas primero**.
+- **Cola de análisis** a la derecha, con una **barra de progreso de toda la cola**, el **tiempo que falta** y la hora a la que terminará. La estimación sale de lo que duran las canciones y se ajusta sola con lo que tarda tu ordenador.
+- **Ficha de la canción** en el mismo panel derecho: con los botones **Cola** y **Canción** de arriba cambias entre la cola y la información de la canción elegida (duración, archivo y carpeta, pistas separadas, modelo, origen e idioma de la letra y cuánto coincide con la voz). Al elegir una canción ya analizada se abre su ficha sola; las demás muestran la cola.
+- **Reproductor** siempre abajo: canción que suena, reproducir/pausa (barra espaciadora), posición, **Voz guía** y acceso al **Mezclador**.
+- **Ajustes** agrupados en Audio (salida, también ASIO), Separación de pistas y Letra.
 
 ## Qué hace ya
-- Importa MP3 y FLAC (botón **Importar canciones…** o arrastrando archivos o carpetas a la ventana).
+- Importa MP3 y FLAC (**Importar canciones…** en el menú lateral o arrastrando archivos o carpetas a la ventana).
 - Separa cada canción con IA en tu GPU, en segundo plano y con barra de progreso:
   - **RoFormer Karaoke** (becruily) saca la voz principal con la mejor calidad abierta disponible.
   - **Demucs** (htdemucs_ft) reparte el resto en **coros, batería, bajo y otros**.
@@ -50,7 +60,7 @@ Solo necesitas el driver de NVIDIA actualizado.
 ## Uso
 - Elige tus **Carpetas de música…** o importa canciones sueltas con **Importar canciones…** (se copian a la biblioteca y se analizan solas).
 - En **Ajustes…** puedes elegir el modelo de máxima calidad (`htdemucs_ft`), unas 4 veces más lento, y si la letra se busca, se sincroniza o se transcribe sola.
-- Botón **Sincronizar letra** de la barra: lo hace para todas las canciones seleccionadas.
+- **Más acciones > Volver a sincronizar la letra** (o botón derecho): lo hace para todas las canciones seleccionadas.
 
 ## Para desarrollar (desde el código)
 - Con Python 3.12: `instalar.bat` crea el entorno y `ejecutar.bat` abre la app (la biblioteca queda en `biblioteca\`).

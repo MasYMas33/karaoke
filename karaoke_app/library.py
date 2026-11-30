@@ -206,6 +206,10 @@ class Library:
         self._conn.commit()
 
     # ---- consultas -------------------------------------------------------
+    def count(self) -> int:
+        with self._lock:
+            return self._conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0]
+
     def all_songs(self, search: str = "") -> list[Song]:
         sql = "SELECT * FROM songs"
         args: tuple = ()

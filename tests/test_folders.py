@@ -186,3 +186,212 @@ def test_queue_survives_restart(libdir, monkeypatch):
     assert L.get(c).status == lib.QUEUED
     assert q2.lyrics_follows(c)  # "Analizar" seguía pidiendo la letra después
     L.close()
+
+
+def test_seek_bar_click_jumps_there(libdir):
+    """Un clic en la barra de posición lleva la canción a ese punto, aunque no se haya reproducido aún."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from karaoke_app import config
+    from karaoke_app.library import Library
+    from karaoke_app.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    L = Library()
+    L.import_file(make_song(libdir / "Ana - Larga.flac", seconds=20))
+    q = _stopped_queue(L)
+    w = MainWindow(L, config.Settings(), q)
+    w.resize(1300, 800)
+    w.show()
+    app.processEvents()
+    w.table.selectRow(0)
+    app.processEvents()
+    bar = w.pos_slider
+    QTest.mouseClick(bar, Qt.LeftButton, Qt.NoModifier, QPoint(int(bar.width() * 0.75), bar.height() // 2))
+    app.processEvents()
+    assert w.player.length > 0  # se cargó al pinchar
+    assert 13.0 < w.player.time < 17.0, w.player.time
+    assert w.time_label.text().startswith("0:1")
+    # Arrastrar: no salta hasta soltar, pero el tiempo ya muestra el destino
+    QTest.mousePress(bar, Qt.LeftButton, Qt.NoModifier, QPoint(int(bar.width() * 0.75), bar.height() // 2))
+    QTest.mouseMove(bar, QPoint(int(bar.width() * 0.25), bar.height() // 2))
+    app.processEvents()
+    QTest.mouseRelease(bar, Qt.LeftButton, Qt.NoModifier, QPoint(int(bar.width() * 0.25), bar.height() // 2))
+    app.processEvents()
+    assert 3.0 < w.player.time < 7.0, w.player.time
+    w.close()
+    L.close()
+
+
+def test_eta_and_overall_progress(libdir):
+    """El tiempo que falta sale de lo que duran las canciones y se ajusta con lo que tardan de verdad."""
+    from karaoke_app import library as lib
+    from karaoke_app.jobs import LYRICS, SEPARATE
+    from karaoke_app.ui.folders import fmt_eta
+
+    L = lib.Library()
+    a = L.import_file(make_song(libdir / "A - Uno.flac", seconds=3)).id
+    b = L.import_file(make_song(libdir / "A - Dos.flac", seconds=4)).id
+    q = _stopped_queue(L, rate_separate=0.5, rate_lyrics=0.2)
+    assert q.overall_progress() is None and q.remaining_seconds() == 0
+    q.enqueue_analysis(a)
+    q.enqueue_analysis(b)
+    # Canciones muy cortas cuentan como 30 s: (5 + 0.5·30) + (5 + 0.2·30) por canción = 31 s
+    assert abs(q.remaining_seconds() - 62) < 0.01
+    assert q.overall_progress() == 0.0
+    # Empieza la primera: a mitad de la separación ya cuenta como avance
+    job = q._order.pop(0)
+    q._pending.discard(job)
+    q._current = job
+    q._current_est = q.estimate_job(SEPARATE, L.get(a))
+    import time
+    q._job_started = time.monotonic() - 10  # lleva 10 s, la mitad de lo previsto (20 s)
+    q._current_frac = 0.5
+    assert 0.1 < q.overall_progress() < 0.5
+    # Aprende: si separar tardó el doble de lo previsto, la velocidad estimada sube
+    q._learn(SEPARATE, L.get(a), 5 + 1.0 * 30)
+    assert q.settings.rate_separate > 0.5
+    q._learn(LYRICS, L.get(a), 10_000)  # una descarga de modelo no lo dispara sin límite
+    assert q.settings.rate_lyrics <= 0.2 * 0.6 + 0.2 * 4 * 0.4 + 1e-9
+    assert fmt_eta(20) == "menos de 1 min" and fmt_eta(12 * 60) == "unos 12 min"
+    assert fmt_eta(80 * 60) == "1 h 20 min" and fmt_eta(120 * 60) == "2 h"
+    L.close()
+
+
+def test_library_split_todo_and_ready(libdir):
+    """La biblioteca se divide en “Por analizar” y “Analizadas”."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from karaoke_app import config
+    from karaoke_app import library as lib
+    from karaoke_app.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    L = lib.Library()
+    ids = [L.import_file(make_song(libdir / f"A - {n}.flac", seconds=2 + i)).id
+           for i, n in enumerate(["Uno", "Dos", "Tres"])]
+    # "Uno" ya está analizada: pistas separadas y letra sincronizada
+    song = L.get(ids[0])
+    song.stems_dir.mkdir(parents=True, exist_ok=True)
+    for name in config.REQUIRED_STEMS:
+        make_song(song.stems_dir / f"{name}.flac", seconds=1)
+    L.update(ids[0], status=lib.SEPARATED, lyrics_status=lib.LYR_SYNCED)
+    assert L.get(ids[0]).has_stems()
+
+    q = _stopped_queue(L)
+    w = MainWindow(L, config.Settings(), q)
+    w.show()
+    app.processEvents()
+    titles = lambda: sorted(w.table.item(r, 0).text() for r in range(w.table.rowCount()))  # noqa: E731
+    assert w.library_view == "ready"  # al abrir, lo que ya se puede cantar
+    assert titles() == ["Uno"]
+    assert w.nav_ready.text().endswith("1") and w.nav_todo.text().endswith("2")
+    assert not w.btn_analyze.isVisible()
+    w.show_page(w.PAGE_TODO)
+    assert titles() == ["Dos", "Tres"] and w.btn_analyze.isVisible()
+    assert [w.status_filter.itemData(i) for i in range(w.status_filter.count())] == ["", "pending", "queued", "error"]
+    # En cola: aparece la barra total con el tiempo que falta
+    w.analyze_songs([ids[1]])
+    app.processEvents()
+    assert w.queue_panel.total_box.isVisible()
+    assert "faltan" in w.queue_panel.eta.text()
+    w.close()
+    L.close()
+
+
+def test_mark_several_songs_and_add_to_queue(libdir):
+    """Casillas para marcar varias canciones y añadirlas a la cola de una vez."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    from karaoke_app import config
+    from karaoke_app import library as lib
+    from karaoke_app.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    L = lib.Library()
+    for i, n in enumerate(["Uno", "Dos", "Tres", "Cuatro"]):
+        L.import_file(make_song(libdir / f"A{i} - {n}.flac", seconds=2 + i))
+    q = _stopped_queue(L)
+    w = MainWindow(L, config.Settings(), q)
+    w.show()
+    app.processEvents()
+    row_of = lambda t: next(r for r in range(w.table.rowCount()) if w.table.item(r, 0).text() == t)  # noqa: E731
+    # Marcar dos casillas a mano
+    for t in ("Dos", "Cuatro"):
+        w.table.item(row_of(t), 0).setCheckState(Qt.Checked)
+    assert w.mark_label.text() == "2 marcadas"
+    assert w.btn_analyze.text() == "Añadir 2 a la cola"
+    assert w.mark_all.checkState() == Qt.PartiallyChecked
+    # Los botones actúan sobre las marcadas aunque haya otra fila seleccionada
+    w.table.selectRow(row_of("Uno"))
+    w.btn_analyze.click()
+    app.processEvents()
+    queued = [L.get(s).title for s in q.pending_songs()]
+    assert queued == ["Dos", "Cuatro"]
+    assert w.mark_label.text() == "" and not w.btn_unmark.isVisible()  # se desmarcan al añadirlas
+    # "Marcar todas" y luego "Analizarlas primero"
+    w.mark_all.click()
+    assert w.mark_label.text() == "4 marcadas"
+    w.mark_all.click()
+    assert w.mark_label.text() == ""
+    w.table.item(row_of("Tres"), 0).setCheckState(Qt.Checked)
+    w.btn_analyze_next.click()
+    app.processEvents()
+    assert [L.get(s).title for s in q.pending_songs()] == ["Tres", "Dos", "Cuatro"]
+    w.close()
+    L.close()
+
+
+def test_side_panel_switches_queue_and_song_info(libdir):
+    """El panel derecho muestra la ficha de la canción analizada y se puede cambiar a la cola."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from karaoke_app import config
+    from karaoke_app import library as lib
+    from karaoke_app.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    L = lib.Library()
+    ids = [L.import_file(make_song(libdir / f"A - {n}.flac", seconds=2 + i)).id
+           for i, n in enumerate(["Uno", "Dos"])]
+    song = L.get(ids[0])
+    song.stems_dir.mkdir(parents=True, exist_ok=True)
+    for name in config.REQUIRED_STEMS:
+        make_song(song.stems_dir / f"{name}.flac", seconds=1)
+    L.update(ids[0], status=lib.SEPARATED, lyrics_status=lib.LYR_SYNCED)
+
+    q = _stopped_queue(L)
+    w = MainWindow(L, config.Settings(), q)
+    w.show()
+    app.processEvents()
+    assert w.side_stack.currentIndex() == w.SIDE_QUEUE  # sin canción elegida: la cola
+    w.table.selectRow(0)  # "Uno", analizada
+    app.processEvents()
+    assert w.side_stack.currentIndex() == w.SIDE_INFO and w.btn_side_info.isChecked()
+    assert w.info_panel.title.text() == "Uno"
+    assert w.info_panel.badge.text() == "Lista para cantar"
+    assert "Duración" in w.info_panel.details.text()
+    # El usuario cambia a la cola a mano y se queda ahí mientras siga en la misma canción
+    w.btn_side_queue.click()
+    assert w.side_stack.currentIndex() == w.SIDE_QUEUE
+    w._update_detail()
+    assert w.side_stack.currentIndex() == w.SIDE_QUEUE
+    w.btn_side_info.click()
+    assert w.side_stack.currentIndex() == w.SIDE_INFO
+    # Una canción sin analizar muestra la cola, pero su ficha sigue disponible
+    w.show_page(w.PAGE_TODO)
+    w.table.selectRow(0)
+    app.processEvents()
+    assert w.current_song.title == "Dos"
+    assert w.side_stack.currentIndex() == w.SIDE_QUEUE
+    w.btn_side_info.click()
+    assert w.info_panel.badge.text() == "Sin analizar"
+    w.close()
+    L.close()
