@@ -86,6 +86,8 @@ class Settings:
     mic_preset: str = "Natural"
     mic_presets: dict = field(default_factory=dict)  # presets propios: nombre -> efectos
     mic_offset_ms: int = 0       # ajuste del retardo del micro para la puntuación
+    latency_ms: float = 0.0      # última prueba de latencia (ida y vuelta, ms); 0 = sin medir
+    normalize_loudness: bool = True  # igualar el volumen de las canciones (LUFS)
     pitch_guide: bool = True     # guía de tono en la pantalla de karaoke
     scoring: bool = True         # puntuación al cantar
     score_difficulty: str = "normal"

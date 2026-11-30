@@ -181,6 +181,11 @@ class SettingsDialog(QDialog):
         self.rate.setToolTip("Fíjala si tu tarjeta (sobre todo con ASIO) trabaja a una frecuencia concreta:\n"
                              "las pistas se convierten al cargarlas.")
         audio.addRow("Frecuencia", self.rate)
+        self.normalize = QCheckBox("Igualar el volumen de las canciones (todas suenan igual de fuerte)")
+        self.normalize.setToolTip("Cada canción se mide al analizarla (LUFS) y se sube o se baja al reproducirla,\n"
+                                  "para que el micro no quede bajo en unas y alto en otras. Los archivos no se tocan.")
+        self.normalize.setChecked(settings.normalize_loudness)
+        audio.addRow("", self.normalize)
         self._fill_devices()
 
         sep = group("Separación de pistas")
@@ -302,6 +307,7 @@ class SettingsDialog(QDialog):
         self.settings.input_device = self.input.currentData()
         self.settings.audio_blocksize = int(self.blocksize.currentData() or 0)
         self.settings.audio_samplerate = int(self.rate.currentData() or 0)
+        self.settings.normalize_loudness = self.normalize.isChecked()
         self.settings.pa_channel = int(self.pa_pair.currentData() or 0)
         self.settings.iem_device = self.iem.currentData() or ""
         self.settings.iem_channel = int(self.iem_pair.currentData() or 0)
@@ -386,6 +392,8 @@ class MainWindow(QMainWindow):
         self.timer.start()
 
         self.refresh()
+        self.loudness_worker = LoudnessWorker(library, self)
+        QTimer.singleShot(4000, self.loudness_worker.measure_missing)  # las ya analizadas se igualan solas
         if self.settings.mic_enabled:
             QTimer.singleShot(300, lambda: self.set_mic_enabled(True))
         if self.settings.music_folders:
@@ -738,6 +746,7 @@ class MainWindow(QMainWindow):
         self.mic_panel = MicPanel(self.player, self.settings)
         self.mic_panel.mic_toggled.connect(self.set_mic_enabled)
         self.mic_panel.settings_requested.connect(self.open_settings)
+        self.mic_panel.audio_changed.connect(self._device_changed)
         self.pages.addWidget(self.mic_panel)
         main.addWidget(self.pages, 1)
 
@@ -1233,6 +1242,7 @@ class MainWindow(QMainWindow):
                 self._device_changed()
             self.mixer_box.sync_routes()
             self.mic_panel.refresh_devices()
+            self.apply_loudness()
 
     # ---- actualizaciones --------------------------------------------------
     def check_updates(self, manual: bool = False) -> None:
@@ -1374,6 +1384,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "No se pudo cargar la canción", str(exc))
             return False
         self.loaded_id = song.id
+        self.apply_loudness(song)
         self._find_video(song)
         self._apply_saved_tone(song)
         if self.now_singer and self._singer_song != song.id:
@@ -1454,6 +1465,35 @@ class MainWindow(QMainWindow):
         self.settings.save()
         self.mic_panel.sync_state()
         return self.player.mic_enabled
+
+    def apply_loudness(self, song: lib.Song | None = None) -> None:
+        """Ganancia para igualar el volumen de la canción cargada (la mide si aún no se sabe)."""
+        from .. import loudness
+
+        song = song or self.loaded_song()
+        if song is None or not self.settings.normalize_loudness:
+            self.player.set_norm_gain(1.0)
+            return
+        if song.loudness:
+            self.player.set_norm_gain(loudness.gain_for(song.loudness))
+        else:
+            self.player.set_norm_gain(1.0)
+            self.loudness_worker.request(song.id)
+
+    def _loudness_measured(self, song_id: int) -> None:
+        if song_id == self.loaded_id:
+            self.apply_loudness()
+
+    def change_mic_volume(self, delta: float) -> float:
+        """Volumen de los micros (teclas y rueda de la pantalla de karaoke)."""
+        self.mic_panel.set_volume(self.mic_panel.params.volume + delta)
+        return self.mic_panel.params.volume
+
+    def change_music_volume(self, delta: float) -> float:
+        """Volumen de la música (todo menos los micros)."""
+        self.player.set_master(max(0.0, min(1.5, round(self.player.master + delta, 2))))
+        self.mixer_changed(None)
+        return self.player.master
 
     def cycle_mic_preset(self) -> str:
         names = self.mic_panel.preset_names()
@@ -1808,3 +1848,72 @@ class MainWindow(QMainWindow):
         self.scanner.stop()
         self.jobs.shutdown()
         super().closeEvent(event)
+
+
+class LoudnessWorker:
+    """Mide en segundo plano el volumen (LUFS) de las canciones que aún no lo tienen."""
+
+    def __init__(self, library: lib.Library, window: "MainWindow"):
+        import queue
+        import threading
+
+        self.library = library
+        self.window = window
+        self._queue: "queue.Queue[int]" = queue.Queue()
+        self._pending: set[int] = set()
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="sonoridad")
+        self._thread.start()
+        self._done: list[int] = []
+        self._timer = QTimer(window)
+        self._timer.setInterval(500)
+        self._timer.timeout.connect(self._deliver)
+        self._timer.start()
+
+    def request(self, song_id: int, front: bool = False) -> None:
+        with self._lock:
+            if song_id in self._pending:
+                return
+            self._pending.add(song_id)
+        self._queue.put(song_id)
+
+    def measure_missing(self) -> None:
+        try:
+            songs = self.library.all_songs()
+        except Exception:
+            return
+        for song in songs:
+            if not song.loudness and song.has_stems():
+                self.request(song.id)
+
+    def _run(self) -> None:
+        from .. import loudness
+
+        import time
+
+        while True:
+            song_id = self._queue.get()
+            # mientras suena otra canción no se mide (no quitar CPU al audio en directo)
+            while self.window.player.playing and song_id != self.window.loaded_id:
+                time.sleep(1.0)
+            try:
+                song = self.library.get(song_id)
+                if song is not None and not song.loudness:
+                    value = loudness.measure_song(song)
+                    self.library.update(song_id, loudness=round(value, 2))
+                    with self._lock:
+                        self._done.append(song_id)
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    self._pending.discard(song_id)
+
+    def _deliver(self) -> None:
+        with self._lock:
+            done, self._done = self._done, []
+        for song_id in done:
+            try:
+                self.window._loudness_measured(song_id)
+            except Exception:  # la biblioteca ya se cerró (al salir)
+                pass

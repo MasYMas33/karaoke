@@ -48,7 +48,9 @@ def test_chain_without_effects_is_transparent():
     x = tone(60, 0.2)
     out = np.vstack([c.process(x[i:i + 256]) for i in range(0, len(x), 256)])
     assert out.shape == (len(x), 2)
-    assert np.allclose(out[:, 0], x, atol=1e-6) and np.allclose(out[:, 1], x, atol=1e-6)
+    # el limitador sigue puesto (seguridad): no cambia nada por debajo del techo, solo retrasa 2 ms
+    d = c.limiter.latency
+    assert np.allclose(out[d:, 0], x[:-d], atol=1e-6) and np.allclose(out[d:, 1], x[:-d], atol=1e-6)
 
 
 def test_all_presets_are_stable_and_fast_enough():
@@ -72,11 +74,11 @@ def test_echo_delay_and_reverb_tail():
     imp = np.zeros(SR)
     imp[0] = 1.0
     p = FxParams(gate_on=False, eq_on=False, comp_on=False, reverb_on=False, echo_on=True,
-                 echo_ms=250, echo_feedback=0.5, echo_mix=1.0)
+                 echo_ms=250, echo_feedback=0.5, echo_mix=1.0, hpf_on=False, limit_on=False)
     out = np.vstack([MicChain(SR, p).process(imp)])
     d = int(0.25 * SR)
     assert abs(out[d, 0] - 1.0) < 1e-6 and abs(out[2 * d, 0] - 0.5) < 1e-6
-    p = FxParams(gate_on=False, eq_on=False, comp_on=False, reverb_mix=1.0, reverb_size=0.8)
+    p = FxParams(gate_on=False, eq_on=False, comp_on=False, reverb_mix=1.0, reverb_size=0.8, hpf_on=False)
     c = MicChain(SR, p)
     sig = np.zeros(SR * 3)
     sig[0] = 1.0
@@ -90,8 +92,8 @@ def test_eq_and_gate():
     from karaoke_app.mic_fx import FxParams, MicChain
 
     low = tone(43, 0.5)[:, None][:, 0] / 3  # ~98 Hz
-    base = FxParams(gate_on=False, comp_on=False, reverb_on=False, eq_low=0, eq_mid=0, eq_high=0)
-    boost = FxParams(gate_on=False, comp_on=False, reverb_on=False, eq_low=9, eq_mid=0, eq_high=0)
+    base = FxParams(gate_on=False, comp_on=False, reverb_on=False, eq_low=0, eq_mid=0, eq_high=0, hpf_on=False)
+    boost = FxParams(gate_on=False, comp_on=False, reverb_on=False, eq_low=9, eq_mid=0, eq_high=0, hpf_on=False)
     a = MicChain(SR, base).process(low)[SR // 10:, 0]
     b = MicChain(SR, boost).process(low)[SR // 10:, 0]
     assert np.abs(b).max() > np.abs(a).max() * 1.8
@@ -184,8 +186,9 @@ def _player_with_song(seconds=12.0, sr=SR):
     n = int(seconds * sr)
     p.tracks = {"drums": np.full((n, 2), 0.1, np.float32)}
     p.length, p.samplerate = n, sr
+    p.limiter_on = False  # el limitador retrasa 2 ms: aquí se mira la mezcla muestra a muestra
     p.mic_enabled = True
-    p.set_mic_params(FxParams.from_dict(FX_PRESETS["Sin efectos"]))
+    p.set_mic_params(FxParams.from_dict(dict(FX_PRESETS["Sin efectos"], limit_on=False)))
     p.mic_chain = MicChain(sr, p.mic_params)
     p.mic_analyzer = MicAnalyzer(sr)
     return p
