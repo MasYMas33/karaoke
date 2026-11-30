@@ -100,19 +100,55 @@ class Segment:
 
 
 # ---- audio ---------------------------------------------------------------------
-def load_vocals_16k(path: Path) -> np.ndarray:
-    """Lee la pista de voz, la pasa a mono y a 16 kHz (lo que esperan los modelos)."""
+_vocals_cache: dict = {}  # la última voz leída: {"key": (ruta, fecha, tamaño), "audio": array}
+_vocals_lock = threading.Lock()
+
+
+def _file_key(path: Path):
+    st = Path(path).stat()
+    return (str(Path(path).resolve()), st.st_mtime_ns, st.st_size)
+
+
+def _to_16k(data: np.ndarray, sr: int) -> np.ndarray:
     import torch
     import julius
 
-    from .audio_io import load_audio
-
-    data, sr = load_audio(path)
     mono = data.mean(axis=1) if data.ndim == 2 else data
     wav = torch.from_numpy(np.ascontiguousarray(mono, dtype=np.float32))
     if sr != SAMPLE_RATE:
         wav = julius.resample_frac(wav, sr, SAMPLE_RATE)
     return wav.numpy().astype(np.float32)
+
+
+def load_vocals_16k(path: Path) -> np.ndarray:
+    """Lee la pista de voz, la pasa a mono y a 16 kHz (lo que esperan los modelos).
+
+    Se recuerda la última: comprobar la letra con Whisper y sincronizarla leen la misma pista
+    seguida, y la separación la deja ya preparada (ver `prime_vocals_16k`).
+    """
+    from .audio_io import load_audio
+
+    try:
+        key = _file_key(path)
+    except OSError:
+        key = None
+    with _vocals_lock:
+        if key is not None and _vocals_cache.get("key") == key:
+            return _vocals_cache["audio"]
+    data, sr = load_audio(path)
+    audio = _to_16k(data, sr)
+    if key is not None:
+        with _vocals_lock:
+            _vocals_cache.update(key=key, audio=audio)
+    return audio
+
+
+def prime_vocals_16k(path: Path, data: np.ndarray, sr: int) -> None:
+    """Guarda la voz recién separada (aún en memoria) como si se hubiera leído de `path`."""
+    audio = _to_16k(np.asarray(data, dtype=np.float32), sr)
+    key = _file_key(path)
+    with _vocals_lock:
+        _vocals_cache.update(key=key, audio=audio)
 
 
 def vocal_activity(audio: np.ndarray, hop: float = 0.1, threshold_db: float = -42.0) -> np.ndarray:
@@ -281,14 +317,24 @@ def ctc_align(log_probs: np.ndarray, tokens: list[int], blank: int,
     alpha = np.full(S, neg, dtype=np.float32)
     alpha[starts_ok] = emit[0, starts_ok]
     back = np.zeros((T, S), dtype=np.int8)
+    # Bucle principal (es lo que más tarda): sin crear arrays nuevos en cada frame
     cand = np.full((max_off + 1, S), neg, dtype=np.float32)
+    blocked = ~allow
+    for o in range(1, max_off + 1):
+        blocked[o, :o] = True
+    choice = np.empty(S, dtype=np.int8)
+    same = np.empty((max_off + 1, S), dtype=bool)
     for t in range(1, T):
         cand[0] = alpha
         for o in range(1, max_off + 1):
-            cand[o, :o] = neg
-            cand[o, o:] = np.where(allow[o, o:], alpha[:-o], neg)
-        choice = np.argmax(cand, axis=0)
-        alpha = cand[choice, np.arange(S)] + emit[t]
+            cand[o, o:] = alpha[:-o]
+        np.copyto(cand, neg, where=blocked)
+        alpha = cand.max(axis=0)
+        # El primer salto que da el máximo (como np.argmax, pero mucho más rápido en este eje)
+        np.equal(cand, alpha, out=same)
+        for o in range(max_off, -1, -1):
+            np.copyto(choice, o, where=same[o])
+        alpha += emit[t]
         back[t] = choice
     s = max(ends_ok, key=lambda e: alpha[e])
     if alpha[s] <= neg / 2:
@@ -477,11 +523,19 @@ def get_emitter(language: str, device: str, progress=None, cancel_event=None,
     raise RuntimeError(f"No se pudo cargar el modelo de alineado: {last_exc}") from last_exc
 
 
+# Trozos de 30 s que Whisper escucha a la vez. Cada trozo se transcribe por separado, así que el
+# texto no cambia; con más a la vez la GPU espera menos (una canción de 4 min son ~10 trozos).
+WHISPER_BATCH = 8
+
+
 class WhisperTranscriber:
+    batch_size = WHISPER_BATCH
+
     def __init__(self, folder: Path, device: str):
         import torch
         from transformers import pipeline
 
+        self.device = device
         self.pipe = pipeline(
             "automatic-speech-recognition",
             model=str(folder),
@@ -496,7 +550,7 @@ class WhisperTranscriber:
         out = self.pipe(
             {"raw": audio, "sampling_rate": SAMPLE_RATE},
             chunk_length_s=30,
-            batch_size=4,
+            batch_size=self.batch_size if self.device == "cuda" else 4,
             return_timestamps=True,
             generate_kwargs=kwargs,
         )

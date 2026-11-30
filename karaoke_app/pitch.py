@@ -231,6 +231,22 @@ def reference_contour(vocals_path: Path, cache_dir: Path | None = None) -> Refer
     return Reference(midi)
 
 
+def save_contour(vocals_path: Path, audio: np.ndarray, sr: int) -> None:
+    """Calcula el contorno de una voz ya en memoria y lo deja en la caché junto a la pista.
+
+    Se usa justo después de separar, así la primera vez que se canta la canción la guía de
+    tono ya está lista. Da lo mismo que `reference_contour` leyendo el archivo.
+    """
+    vocals_path = Path(vocals_path)
+    x = np.asarray(audio, dtype=np.float32)
+    if x.ndim == 2:
+        x = x.mean(axis=1)
+    midi = clean_contour(track_pitch(x, sr))
+    tmp = vocals_path.parent / ("tmp_" + CACHE_NAME)
+    np.savez_compressed(tmp, midi=midi.astype(np.float32), hop=HOP, version=CACHE_VERSION)
+    tmp.replace(vocals_path.parent / CACHE_NAME)
+
+
 class ReferenceLoader:
     """Calcula la referencia en segundo plano (tarda unos segundos la primera vez)."""
 

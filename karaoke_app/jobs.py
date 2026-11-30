@@ -49,6 +49,11 @@ class JobQueue(QObject):
         self._current_est = 0.0
         self._batch_done = 0.0  # trabajo (estimado) terminado desde que la cola dejó de estar vacía  # "Analizar": letra al terminar de separar aunque no sea automática
         self._cancel = threading.Event()
+        # Trabajo de CPU que no necesita la GPU (medir el volumen, calcular la guía de tono):
+        # se hace en otro hilo mientras la GPU sigue con el siguiente trabajo de la cola.
+        from concurrent.futures import ThreadPoolExecutor
+
+        self._post = ThreadPoolExecutor(max_workers=1, thread_name_prefix="karaoke-post")
         self._thread = threading.Thread(target=self._run, name="karaoke-jobs", daemon=True)
         self._thread.start()
 
@@ -235,7 +240,15 @@ class JobQueue(QObject):
         self._lyrics_after &= songs
         return len(songs)
 
+    def wait_background(self, timeout: float | None = None) -> None:
+        """Espera a que termine el trabajo de CPU pendiente (para pruebas y al cerrar)."""
+        import concurrent.futures
+
+        fut = self._post.submit(lambda: None)
+        concurrent.futures.wait([fut], timeout=timeout)
+
     def shutdown(self) -> None:
+        self._post.shutdown(wait=False, cancel_futures=True)
         self._cancel.set()
         with self._cond:
             self._stopping = True
@@ -369,6 +382,7 @@ class JobQueue(QObject):
         mode = self.settings.separation_mode
         model = self.settings.demucs_model
         label = model if mode == "demucs" else f"RoFormer {mode} + {model}"
+        kept: dict = {}
         separate(
             song.original_path,
             song.stems_dir,
@@ -377,15 +391,44 @@ class JobQueue(QObject):
             device_pref=self.settings.device,
             progress=lambda f, m: self._report(song_id, SEPARATE, f, m),
             cancel_event=self._cancel,
+            keep=kept,
         )
         self.library.update(song_id, status=lib.SEPARATED, model=label, error="")
-        self._measure_loudness(song)
+        self._prime_vocals(song, kept)
+        try:
+            self._post.submit(self._after_separation, song, kept)
+        except RuntimeError:  # cerrando la app: se hace aquí mismo
+            self._after_separation(song, kept)
         wanted = song_id in self._lyrics_after
         self._lyrics_after.discard(song_id)
         redo = (lib.LYR_NONE, lib.LYR_TEXT) + ((lib.LYR_MISSING, lib.LYR_ERROR) if wanted else ())
         if (self.settings.auto_lyrics or wanted) and song.lyrics_status in redo:
             # Justo a continuación: cada canción queda lista (pistas + letra) antes de pasar a la siguiente
             self.enqueue_lyrics(song_id, front=True)
+
+    @staticmethod
+    def _prime_vocals(song: lib.Song, kept: dict) -> None:
+        """Deja preparada en memoria la voz a 16 kHz para la letra (evita releer la pista)."""
+        if "vocals" not in kept:
+            return
+        try:
+            from . import alignment
+
+            alignment.prime_vocals_16k(song.vocals_path, kept["vocals"], kept["sr"])
+        except Exception:  # noqa: BLE001 - si falla, la letra la leerá del disco
+            pass
+
+    def _after_separation(self, song: lib.Song, kept: dict) -> None:
+        """En segundo plano: volumen de la canción y guía de tono, para que al cantarla ya estén."""
+        self._measure_loudness(song)
+        if "vocals" in kept:
+            try:
+                from . import pitch
+
+                pitch.save_contour(song.vocals_path, kept["vocals"], kept["sr"])
+            except Exception:  # noqa: BLE001 - se calculará al abrir el karaoke
+                pass
+        kept.clear()
 
     def _measure_loudness(self, song: lib.Song) -> None:
         """Mide el volumen de la canción para igualarlo al reproducir (no es grave si falla)."""
