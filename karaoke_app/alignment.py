@@ -987,7 +987,7 @@ def follow_voice(words: list[Word], audio: np.ndarray, duration: float | None = 
 
 
 # ---- cuánto encaja una letra con la voz (0.17) ----------------------------------------
-AUDIO_MATCH_MIN = 0.70  # por debajo, la letra elegida no se da por buena sin Whisper (medido el 01-12)
+AUDIO_MATCH_MIN = 0.40  # por debajo, la letra elegida no se da por buena sin Whisper (medido el 01-12)
 
 
 GOOD_WORD_GOP = -1.5  # una palabra "se oye" si su letra va, de media, a menos de esto de la mejor
@@ -1005,8 +1005,9 @@ def audio_match(stats: dict, star_penalty: float | None = STAR_PENALTY) -> float
     """0..1: qué parte de las palabras de la letra se oyen en la voz (sin Whisper).
 
     Una palabra se oye si, donde la coloca el alineado, sus letras son lo que más suena (o
-    casi). Medido el 01-12 con JamendoLyrics: la letra buena saca 0,55-0,97 (casi siempre más de
-    0,7) y la de otra canción 0,09-0,50; ordena bien las candidatas en 12 de 12 canciones.
+    casi) y además suena voz. Medido el 01-12 con JamendoLyrics: la letra buena saca 0,36-0,97
+    (en inglés con voz procesada, 0,4-0,7) y la de otra canción como mucho 0,27; ordena bien
+    las candidatas en 12 de 12 canciones.
     """
     words = stats.get("words", 0)
     if not words:
