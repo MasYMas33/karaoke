@@ -1,4 +1,4 @@
-# Karaoke IA (versión 0.15 – fases 1 a 5, micro y sonido, modo fiesta, personalización y ajustes ordenados)
+# Karaoke IA (versión 0.16 – fases 1 a 5, micro y sonido, modo fiesta, personalización, ajustes ordenados y pistas en .stem.mp4)
 
 Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
 El plan completo está en [PLAN.md](PLAN.md).
@@ -165,6 +165,14 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 ![Ajustes: efectos de voz](docs/captura_ajustes_efectos.png)
 
 ![Ajustes: modo fiesta, para poner canciones en la cola desde el móvil](docs/captura_ajustes_fiesta.png)
+
+### Pistas en .stem.mp4 (0.16)
+- Las canciones que analizas a partir de ahora guardan sus pistas en **un solo archivo `stems/pistas.stem.mp4`** (formato Stems de Native Instruments, AAC 256 kbit/s), en vez de 5 FLAC. Ocupa **unas 4 veces menos** (una canción de 4 minutos pasa de ~170 MB a ~45 MB).
+- El formato admite 4 pistas y el master, así que quedan **Voz, Coros, Ritmo (batería + bajo) y Otros**. La voz y los coros se siguen regulando por separado. Traktor, Mixxx y similares lo abren y ven esos mismos nombres.
+- **La separación y la letra salen igual**: se calculan con el audio sin comprimir y el .stem.mp4 se escribe al final. Comprimir añade unos segundos al análisis (las 4 pistas a la vez). Abrir la canción tarda un segundo más.
+- **Sin desfase**: el AAC mete 1024 muestras de silencio al principio. El archivo lleva la lista de edición que las descuenta, así que la voz empieza en la misma muestra que antes.
+- Las canciones que ya tenías en FLAC **se quedan como estaban** y se siguen abriendo (con batería y bajo por separado). Si vuelves a separar una, pasa a .stem.mp4.
+- En **Ajustes > Separación de pistas > Guardar pistas en** puedes volver a FLAC sin pérdida.
 
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.

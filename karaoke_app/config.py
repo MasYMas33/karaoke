@@ -38,17 +38,23 @@ VIDEO_MODES = {
     "animado": "Fondo animado (sin vídeo)",
 }
 # "backing" (coros) solo existe con los modelos RoFormer Karaoke; las otras cuatro siempre.
-STEM_NAMES = ["vocals", "backing", "drums", "bass", "other"]
+# "rhythm" (Ritmo = batería + bajo) es la pista de las canciones guardadas en .stem.mp4, que
+# solo admite 4 pistas: Voz, Coros, Ritmo y Otros. Las guardadas en FLAC tienen batería y bajo aparte.
+STEM_NAMES = ["vocals", "backing", "rhythm", "drums", "bass", "other"]
 REQUIRED_STEMS = ["vocals", "drums", "bass", "other"]
-STEM_LABELS = {"vocals": "Voz", "backing": "Coros", "drums": "Batería", "bass": "Bajo", "other": "Otros"}
+STEM_LABELS = {"vocals": "Voz", "backing": "Coros", "rhythm": "Ritmo", "drums": "Batería", "bass": "Bajo",
+               "other": "Otros"}
+# Cómo se guardan las pistas al separar: "stem.mp4" (un archivo, AAC) o "flac" (5 archivos sin pérdida)
+STEM_FORMATS = {"stem.mp4": "Un archivo .stem.mp4 (ocupa unas 4 veces menos)",
+                "flac": "Archivos FLAC sin pérdida (batería y bajo por separado)"}
 
 # Mezclas de serie (volumen de cada pista; las que no salen quedan al 100 %)
 MIX_PRESETS = {
-    "Karaoke (voz guía baja)": {"vocals": 0.15, "backing": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
-    "Sin voz": {"vocals": 0.0, "backing": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
-    "Sin voz ni coros": {"vocals": 0.0, "backing": 0.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
-    "Ensayo (voz guía alta)": {"vocals": 0.6, "backing": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
-    "Original (todo al 100 %)": {"vocals": 1.0, "backing": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
+    "Karaoke (voz guía baja)": {"vocals": 0.15, "backing": 1.0, "rhythm": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
+    "Sin voz": {"vocals": 0.0, "backing": 1.0, "rhythm": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
+    "Sin voz ni coros": {"vocals": 0.0, "backing": 0.0, "rhythm": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
+    "Ensayo (voz guía alta)": {"vocals": 0.6, "backing": 1.0, "rhythm": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
+    "Original (todo al 100 %)": {"vocals": 1.0, "backing": 1.0, "rhythm": 1.0, "drums": 1.0, "bass": 1.0, "other": 1.0},
 }
 
 # Modos de separación. La voz se saca con RoFormer (mejor calidad) y el resto con Demucs.
@@ -72,6 +78,7 @@ DEMUCS_MODELS = {
 @dataclass
 class Settings:
     separation_mode: str = "karaoke"
+    stem_format: str = "stem.mp4"
     demucs_model: str = "htdemucs_ft"
     device: str = "auto"  # auto | cuda | cpu
     output_device: str = ""  # nombre "API :: dispositivo"; vacío = predeterminado

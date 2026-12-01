@@ -369,8 +369,13 @@ def separate(
     _model_override=None,  # solo para pruebas
     _roformer_override=None,  # solo para pruebas
     keep: dict | None = None,
+    fmt: str = "flac",
 ) -> dict[str, Path]:
-    """Separa `audio_path` en pistas FLAC dentro de `out_dir`. Devuelve {pista: ruta}.
+    """Separa `audio_path` en pistas dentro de `out_dir`. Devuelve {pista: ruta}.
+
+    - fmt "flac": un FLAC sin pérdida por pista (voz, coros, batería, bajo y otros).
+    - fmt "stem.mp4": un solo .stem.mp4 con Voz, Coros, Ritmo (batería + bajo) y Otros.
+      Se comprime al final: la letra y la guía de tono usan la voz sin comprimir.
 
     - mode "karaoke": RoFormer Karaoke saca la voz principal; Demucs reparte el resto en
       coros, batería, bajo y otros.
@@ -438,13 +443,36 @@ def separate(
     length = max(len(v) for v in stems.values())
     stems = {k: _match_length(v.astype(np.float32), length) for k, v in stems.items()}
 
+    from . import stemfile
+
     report(0.93, "Guardando pistas…")
     out_dir.mkdir(parents=True, exist_ok=True)
-    for old in out_dir.glob("*.flac"):  # quitar pistas de una separación anterior
-        old.unlink()
     # Un único factor para todas las pistas, así la mezcla mantiene su equilibrio
     peak = max(float(np.abs(v).max()) for v in stems.values())
     scale = 0.999 / peak if peak > 0.999 else 1.0
+    if keep is not None:
+        keep["sr"] = out_sr
+        keep["vocals"] = stems["vocals"] * scale
+
+    if fmt == "stem.mp4":
+        # Ritmo = batería + bajo: puede pasar de 1, así que el factor se calcula con las 4 pistas
+        four = stemfile.to_four(stems)
+        peak4 = max(float(np.abs(v).max()) for v in four.values())
+        scale4 = 0.999 / peak4 if peak4 > 0.999 else 1.0
+        if keep is not None and scale4 != 1.0:
+            keep["vocals"] = stems["vocals"] * scale4
+        target = out_dir / stemfile.FILE_NAME
+        stemfile.write(target, {k: v * scale4 for k, v in four.items()}, out_sr)
+        for old in out_dir.glob("*.flac"):  # pistas de una separación anterior, ya sustituidas
+            old.unlink()
+        if device == "cuda":
+            torch.cuda.empty_cache()
+        report(1.0, "Listo")
+        return {name: target for name in four}
+
+    for old in out_dir.glob("*.flac"):  # quitar pistas de una separación anterior
+        old.unlink()
+    (out_dir / stemfile.FILE_NAME).unlink(missing_ok=True)
     def write(item):
         name, audio = item
         path = out_dir / f"{name}.flac"
@@ -459,9 +487,6 @@ def separate(
 
     with ThreadPoolExecutor(max_workers=min(len(stems), 5)) as pool:
         result: dict[str, Path] = dict(pool.map(write, stems.items()))
-    if keep is not None:
-        keep["sr"] = out_sr
-        keep["vocals"] = stems["vocals"] * scale
 
     if device == "cuda":
         torch.cuda.empty_cache()

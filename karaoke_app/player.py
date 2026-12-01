@@ -307,10 +307,26 @@ class MultitrackPlayer:
     # ---- carga -----------------------------------------------------------
     def load(self, paths: dict[str, Path]) -> None:
         self.stop()
+        from . import stemfile
+
         tracks: dict[str, np.ndarray] = {}
         sr = None
+        # Las pistas de un .stem.mp4 se leen de una sola pasada
+        bundled: dict[str, dict] = {}
         for name, path in paths.items():
-            data, rate = load_audio(path)
+            if stemfile.is_stem_file(path):
+                bundled.setdefault(str(path), {})[name] = None
+        for file, wanted in bundled.items():
+            got, rate = stemfile.read(Path(file), list(wanted))
+            for name in wanted:
+                if name not in got:
+                    raise RuntimeError(f"Falta la pista {name} en {Path(file).name}")
+                wanted[name] = (got[name], rate)
+        for name, path in paths.items():
+            if stemfile.is_stem_file(path):
+                data, rate = bundled[str(path)][name]
+            else:
+                data, rate = load_audio(path)
             if sr is None:
                 sr = rate
             elif rate != sr:

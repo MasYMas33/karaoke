@@ -98,6 +98,11 @@ def measure_song(song) -> float:
             return measure_file(song.original_path)
     except Exception:
         pass
+    if song.uses_stem_file():
+        from .audio_io import load_audio
+
+        data, sr = load_audio(song.stem_file, "master")
+        return integrated_loudness(data, sr)
     if song.has_stems():
         return measure_stems([song.stem_path(n) for n in song.available_stems()])
     raise FileNotFoundError(f"No se encuentra el audio de «{song.title}»")
