@@ -126,7 +126,7 @@ def test_audio_match_separates_right_wrong_and_incomplete_lyrics():
     missing = match("Quiero cantar\nContigo hoy")
     wrong = match("Tengo frio\nMucha lluvia\nPor la tarde")
     assert right >= alignment.AUDIO_MATCH_MIN > wrong
-    assert right > missing > wrong
+    assert right >= missing > wrong
     del audio
 
 
@@ -142,10 +142,12 @@ def test_choose_and_sync_picks_the_right_lyrics_without_whisper(tmp_path):
             return super().__call__(audio, progress, check_cancel)
 
     em = Counting(TRUTH)
-    choice = alignment.choose_and_sync([wrong, right, right], vocals, "es", "cpu", _emitter=em)
-    assert choice.index == 1 and choice.lyrics.source == "lyrics.ovh"
+    missing = from_text("Quiero cantar\nContigo hoy", source="incompleta")
+    choice = alignment.choose_and_sync([wrong, missing, right, right], vocals, "es", "cpu", _emitter=em)
+    # A la incompleta le falta voz por explicar: con el mismo % de palabras, gana la completa
+    assert choice.index == 2 and choice.lyrics.source == "lyrics.ovh"
     assert choice.match >= alignment.AUDIO_MATCH_MIN > choice.matches[0]
-    assert choice.matches[2] == choice.matches[1]  # repetida: no se vuelve a alinear
+    assert choice.matches[3] == choice.matches[2]  # repetida: no se vuelve a alinear
     assert [round(w.start, 1) for w in choice.lyrics.words] == [2.0, 2.7, 9.0, 10.0, 14.0, 14.8]
     assert choice.lyrics.match == choice.match
     assert len(calls) == 1  # la voz se analiza una sola vez para todas las candidatas

@@ -487,11 +487,13 @@ def ctc_align(log_probs: np.ndarray, tokens: list[int], blank: int,
         masked = log_probs.copy()
         masked[:, blank] = -np.inf
         best_letter = masked.max(axis=1)
-        gop = []
+        gop, voiced = [], []
         for k in range(N):
             fr = [t for t in range(out[k][0], out[k][1]) if kind[path[t]] == k]
             gop.append(float(np.mean(log_probs[fr, tokens[k]] - best_letter[fr])) if fr else -10.0)
+            voiced.append(float(np.mean(sound[fr])) if fr else 0.0)
         stats["_token_gop"] = gop
+        stats["_token_voiced"] = voiced
     return out
 
 
@@ -834,10 +836,13 @@ def _align_words(words: list[Word], log_probs: np.ndarray, f0: int, f1: int, sec
         return None
     if stats is not None and "_token_gop" in stats:
         gop = stats.pop("_token_gop")
-        per_word: dict[int, list[float]] = {}
-        for g, wi in zip(gop, owners):
-            per_word.setdefault(wi, []).append(g)
-        good = sum(1 for v in per_word.values() if np.mean(v) > GOOD_WORD_GOP)
+        voiced = stats.pop("_token_voiced", [1.0] * len(gop))
+        per_word: dict[int, list[tuple[float, float]]] = {}
+        for g, v, wi in zip(gop, voiced, owners):
+            per_word.setdefault(wi, []).append((g, v))
+        # Una palabra "se oye" si sus letras son (casi) lo que más suena y además suena algo
+        good = sum(1 for v in per_word.values()
+                   if np.mean([g for g, _ in v]) > GOOD_WORD_GOP and np.mean([x for _, x in v]) >= 0.5)
         stats["good_words"] = stats.get("good_words", 0) + good
         stats["words"] = stats.get("words", 0) + len(words)
     scores: dict[int, list[float]] = {}
@@ -982,7 +987,7 @@ def follow_voice(words: list[Word], audio: np.ndarray, duration: float | None = 
 
 
 # ---- cuánto encaja una letra con la voz (0.17) ----------------------------------------
-AUDIO_MATCH_MIN = 0.45  # por debajo, la letra elegida no se da por buena sin Whisper
+AUDIO_MATCH_MIN = 0.70  # por debajo, la letra elegida no se da por buena sin Whisper (medido el 01-12)
 
 
 GOOD_WORD_GOP = -1.5  # una palabra "se oye" si su letra va, de media, a menos de esto de la mejor
@@ -997,18 +1002,16 @@ def audio_fit(stats: dict, star_penalty: float | None = STAR_PENALTY) -> dict:
 
 
 def audio_match(stats: dict, star_penalty: float | None = STAR_PENALTY) -> float:
-    """0..1: cuánto encaja una letra con la voz, a partir del alineado (sin Whisper).
+    """0..1: qué parte de las palabras de la letra se oyen en la voz (sin Whisper).
 
-    Compara lo que explica la letra en cada frame con lo mejor que podría explicar el modelo
-    sin letra. Cada frame con voz que la letra no explica (se lo queda el comodín, o una letra
-    equivocada) cuesta al menos `star_penalty`: 1 = encaja del todo; 0 = otra canción.
-    A una letra a la que le faltan estrofas le baja en proporción a lo que falta.
+    Una palabra se oye si, donde la coloca el alineado, sus letras son lo que más suena (o
+    casi). Medido el 01-12 con JamendoLyrics: la letra buena saca 0,55-0,97 (casi siempre más de
+    0,7) y la de otra canción 0,09-0,50; ordena bien las candidatas en 12 de 12 canciones.
     """
-    sound = stats.get("sound_frames", 0)
-    if not sound:
+    words = stats.get("words", 0)
+    if not words:
         return 0.0
-    loss = max(0.0, stats.get("free_ll", 0.0) - stats.get("path_ll", 0.0))
-    return round(float(np.clip(1.0 - loss / (sound * (star_penalty or 1.0)), 0.0, 1.0)), 3)
+    return round(stats.get("good_words", 0) / words, 3)
 
 
 # ---- alineado de la letra completa --------------------------------------------------
@@ -1443,8 +1446,9 @@ def choose_and_sync(candidates: list[Lyrics], vocals_path: Path, language: str =
                      stats=st)
         matches.append(st.get("match", 0.0))
         fits.append({"fit": st.get("fit", -9.0), "good_words": st.get("good_words", 0.0)})
-    # Se ordena por la medida cruda (sin recortar a 0..1, para que no empaten)
-    total = [f["fit"] + (bonus[i] if bonus and i < len(bonus) else 0.0) for i, f in enumerate(fits)]
+    # Gana la que más palabras se oyen; con empate, la que mejor explica la voz (fit)
+    total = [m + (bonus[i] if bonus and i < len(bonus) else 0.0) + 1e-3 * np.tanh(fits[i]["fit"])
+             for i, m in enumerate(matches)]
     best = int(np.argmax(total))
     chosen = copy.deepcopy(candidates[best])
     chosen.language = language

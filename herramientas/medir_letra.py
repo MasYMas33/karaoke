@@ -309,8 +309,10 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
             s = summary(errs[(v, m)])
             RESULTS.setdefault("jamendo", {}).setdefault(v, {})[m] = s
             say(f"    {m:<24} {fmt(s)}")
-    say("  tiempo de colocar las palabras (todas las canciones y variantes): " +
-        ", ".join(f"{m} {t:.1f} s" for m, t in times.items()))
+    if not ONLY_PICK:
+        if not ONLY_PICK:
+        say("  tiempo de colocar las palabras (todas las canciones y variantes): " +
+            ", ".join(f"{m} {t:.1f} s" for m, t in times.items()))
     if right_scores:
         say(f"  elegir letra: acierta {picks_ok}/{len(right_scores)}; puntuación buena "
             f"mín {min(right_scores):.2f} / media {np.mean(right_scores):.2f}; otras "
