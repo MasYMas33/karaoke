@@ -53,6 +53,7 @@ JAMENDO_MEDIA = "https://media.githubusercontent.com/media/f90/jamendolyrics/mas
 AUDIO_EXT = {".mp3", ".flac", ".wav", ".ogg", ".m4a"}
 LINES: list[str] = []
 RESULTS: dict = {}
+ONLY_PICK = False  # --solo-elegir: en Jamendo, solo la prueba de elegir la letra
 
 
 def say(msg: str = "") -> None:
@@ -248,7 +249,7 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
         picked += group[: max(1, n // 2)]
     if not picked:
         picked = songs[:n]
-    variants = ["texto", "lrc exacto", "lrc impreciso", "lrc desplazado"]
+    variants = [] if ONLY_PICK else ["texto", "lrc exacto", "lrc impreciso", "lrc desplazado"]
     methods = ["0.16", "0.17 sin seguir la voz", "0.17"]
     errs = {(v, m): [] for v in variants for m in methods}
     times = {m: 0.0 for m in methods}
@@ -287,16 +288,20 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
         rng.shuffle(others)
         cands = [lrc_variant(song["lyrics"], "lrc exacto", rng)] + \
                 [lrc_variant(o["lyrics"], "lrc exacto", rng) for o in others[:3]]
-        scores = []
+        scores, raws = [], []
         for c in cands:
             st: dict = {}
             c.language = lang
             alignment.align_lyrics(c, lp, spf, emitter.vocab, duration, active, stats=st)
             scores.append(st.get("match", 0.0))
+            raws.append({"fit": st.get("fit"), "good_words": st.get("good_words")})
         right_scores.append(scores[0])
         wrong_scores += scores[1:]
-        picks_ok += int(np.argmax(scores) == 0)
+        # Empate = fallo (la buena va primera y argmax la elegiría siempre)
+        picks_ok += int(scores[0] > max(scores[1:], default=-1))
+        RESULTS.setdefault("elegir_crudo", []).append({"cancion": song["name"], "buena": raws[0], "otras": raws[1:]})
         say(f"    elegir letra: buena {scores[0]:.2f} · otras {', '.join(f'{x:.2f}' for x in scores[1:])}")
+        say(f"      crudo: buena {raws[0]} · otras {raws[1:]}")
     say("\nRESUMEN JamendoLyrics (inicio de cada palabra frente a lo medido a mano)")
     for v in variants:
         say(f"  {v}")
@@ -426,7 +431,10 @@ def main() -> None:
     ap.add_argument("--jamendo", type=int, default=0, help="canciones de JamendoLyrics a probar")
     ap.add_argument("--modo", default="", help="modo de separación (por defecto, el de tus ajustes)")
     ap.add_argument("--whisper", default="", help="turbo | large-v3 (por defecto, el de tus ajustes)")
+    ap.add_argument("--solo-elegir", action="store_true", help="en Jamendo, solo la prueba de elegir letra")
     args = ap.parse_args()
+    global ONLY_PICK
+    ONLY_PICK = args.solo_elegir
     if not args.carpeta and not args.jamendo:
         ap.error("indica --carpeta y/o --jamendo")
     from karaoke_app import config

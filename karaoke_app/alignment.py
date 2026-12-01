@@ -483,6 +483,15 @@ def ctc_align(log_probs: np.ndarray, tokens: list[int], blank: int,
         stats["path_ll"] = stats.get("path_ll", 0.0) + float(ll.sum())
         stats["free_ll"] = stats.get("free_ll", 0.0) + float(best_any.sum())
         stats["sound_frames"] = stats.get("sound_frames", 0) + int(sound.sum())
+        # Por token: cuánto peor es su letra que la mejor letra cualquiera en sus frames (0 = la mejor)
+        masked = log_probs.copy()
+        masked[:, blank] = -np.inf
+        best_letter = masked.max(axis=1)
+        gop = []
+        for k in range(N):
+            fr = [t for t in range(out[k][0], out[k][1]) if kind[path[t]] == k]
+            gop.append(float(np.mean(log_probs[fr, tokens[k]] - best_letter[fr])) if fr else -10.0)
+        stats["_token_gop"] = gop
     return out
 
 
@@ -823,6 +832,14 @@ def _align_words(words: list[Word], log_probs: np.ndarray, f0: int, f1: int, sec
                       stats=stats)
     if not spans:
         return None
+    if stats is not None and "_token_gop" in stats:
+        gop = stats.pop("_token_gop")
+        per_word: dict[int, list[float]] = {}
+        for g, wi in zip(gop, owners):
+            per_word.setdefault(wi, []).append(g)
+        good = sum(1 for v in per_word.values() if np.mean(v) > GOOD_WORD_GOP)
+        stats["good_words"] = stats.get("good_words", 0) + good
+        stats["words"] = stats.get("words", 0) + len(words)
     scores: dict[int, list[float]] = {}
     for (a, b, conf), wi in zip(spans, owners):
         ta, tb_ = t0 + (f0 + a) * sec_per_frame, t0 + (f0 + b) * sec_per_frame
@@ -964,6 +981,17 @@ def follow_voice(words: list[Word], audio: np.ndarray, duration: float | None = 
 
 # ---- cuánto encaja una letra con la voz (0.17) ----------------------------------------
 AUDIO_MATCH_MIN = 0.45  # por debajo, la letra elegida no se da por buena sin Whisper
+
+
+GOOD_WORD_GOP = -1.5  # una palabra "se oye" si su letra va, de media, a menos de esto de la mejor
+
+
+def audio_fit(stats: dict, star_penalty: float | None = STAR_PENALTY) -> dict:
+    """Medidas crudas de encaje (para elegir entre letras y para el banco de pruebas)."""
+    sound = stats.get("sound_frames", 0) or 1
+    loss = max(0.0, stats.get("free_ll", 0.0) - stats.get("path_ll", 0.0))
+    return {"fit": round(1.0 - loss / (sound * (star_penalty or 1.0)), 3),
+            "good_words": round(stats.get("good_words", 0) / max(1, stats.get("words", 0)), 3)}
 
 
 def audio_match(stats: dict, star_penalty: float | None = STAR_PENALTY) -> float:
@@ -1118,6 +1146,7 @@ def align_lyrics(lyrics: Lyrics, log_probs: np.ndarray, sec_per_frame: float, vo
     if stats is not None:
         stats.update(main_stats)
         stats["match"] = audio_match(main_stats, star_penalty)
+        stats.update(audio_fit(main_stats, star_penalty))
     if flags:
         _align_backing(lines, flags, log_probs, backing_log_probs, spf, vocab, language, duration,
                        star_penalty)
