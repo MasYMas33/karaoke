@@ -1424,7 +1424,7 @@ class MainWindow(QMainWindow):
             self.btn_play.setText("Reproducir")
         self._update_skip_button()
 
-    # ---- saltar la intro, una parte instrumental o el final (0.15.1) -----------------
+    # ---- saltar la intro, una parte instrumental o el final (0.16.1) -----------------
     def _timeline_for_skip(self):
         """Línea de tiempo de la letra de la canción que suena (se rehace si cambia la letra)."""
         song = self.loaded_song()

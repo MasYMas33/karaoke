@@ -1,4 +1,4 @@
-"""0.15.1: la prueba de latencia ajusta sola el retardo de la puntuación, y botón para saltar."""
+"""0.16.1: la prueba de latencia ajusta sola el retardo de la puntuación, y botón para saltar."""
 from __future__ import annotations
 
 import os

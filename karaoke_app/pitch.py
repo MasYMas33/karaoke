@@ -220,9 +220,9 @@ def reference_contour(vocals_path: Path, cache_dir: Path | None = None) -> Refer
                 return Reference(data["midi"], float(data["hop"]))
     except Exception:
         pass
-    import soundfile as sf
+    from .audio_io import load_audio
 
-    x, sr = sf.read(str(vocals_path), dtype="float32", always_2d=True)
+    x, sr = load_audio(vocals_path, "vocals")
     midi = clean_contour(track_pitch(x.mean(axis=1), sr))
     try:
         np.savez_compressed(cache, midi=midi.astype(np.float32), hop=HOP, version=CACHE_VERSION)

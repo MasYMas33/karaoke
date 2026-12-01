@@ -392,6 +392,7 @@ class JobQueue(QObject):
             progress=lambda f, m: self._report(song_id, SEPARATE, f, m),
             cancel_event=self._cancel,
             keep=kept,
+            fmt=self.settings.stem_format,
         )
         self.library.update(song_id, status=lib.SEPARATED, model=label, error="")
         self._prime_vocals(song, kept)

@@ -986,7 +986,7 @@ class LatencyDialog(QDialog):
                                 "Comprueba también el canal del micro.")
             return
         self.settings.latency_ms = float(r.roundtrip_ms)
-        # La puntuación ya descuenta lo que dice el controlador; el resto se ajusta solo (0.15.1)
+        # La puntuación ya descuenta lo que dice el controlador; el resto se ajusta solo (0.16.1)
         from ..latency import score_offset_ms
         reported = r.reported_ms
         if reported <= 0:
