@@ -988,6 +988,16 @@ def follow_voice(words: list[Word], audio: np.ndarray, duration: float | None = 
 
 # ---- cuánto encaja una letra con la voz (0.17) ----------------------------------------
 AUDIO_MATCH_MIN = 0.40  # por debajo, la letra elegida no se da por buena sin Whisper (medido el 01-12)
+# 0.17.1: entre AUDIO_MATCH_MIN y esto la letra rápida se da por dudosa: se repasa con Whisper
+# (más lento, se avisa) y se queda la que mejor encaje de las dos.
+AUDIO_MATCH_SURE = 0.60
+WHISPER_RATE = {"turbo": 0.06, "large-v3": 0.18}  # segundos de Whisper por segundo de canción (RTX 5060)
+
+
+def slow_pass_seconds(duration: float, whisper_model: str = "turbo") -> int:
+    """Lo que tarda de más el repaso con Whisper, más o menos (para avisar)."""
+    rate = WHISPER_RATE.get(whisper_model, WHISPER_RATE["turbo"])
+    return int(round((5.0 + rate * max(30.0, duration or 240.0)) / 5.0) * 5)
 
 
 GOOD_WORD_GOP = -1.5  # una palabra "se oye" si su letra va, de media, a menos de esto de la mejor

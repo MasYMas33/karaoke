@@ -182,9 +182,10 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 ### Letra mejor sincronizada y más rápida (0.17)
 - **Elegir la letra sin Whisper**: el modelo de alineado escucha la voz una sola vez y coloca encima cada letra encontrada (archivo, LRCLIB…); se queda la que mejor encaja y ya sale sincronizada. Whisper solo se usa si ninguna encaja lo suficiente (`alignment.AUDIO_MATCH_MIN`) o no hay letra en ningún sitio. «Coincide con la voz» pasa a medir cuánto de lo cantado explica la letra.
 - **El LRC guía, no encierra**: con tiempos por línea, toda la canción se alinea de una pasada y en orden; la hora de cada línea solo desempata (por ejemplo, entre dos estribillos iguales). Una línea con la hora mal puesta hasta 8 s se encuentra igual, y si todo el LRC va desplazado (otra edición de la canción) se corrige solo. Además es unas 4,5 veces más rápido, porque cada instante solo mira las líneas cercanas.
-- **La palabra sigue a la voz**: una palabra que empieza tras un silencio arranca con la voz, y en las notas largas el relleno sigue hasta que la voz calla.
+- **La palabra sigue a la voz**: en las notas largas el relleno sigue hasta que la voz calla.
 - **Coros**: las palabras entre paréntesis se buscan en la pista de Coros (si el modo de separación la saca aparte); si ahí no se oyen, en la voz principal.
 - La letra pegada a mano también se coloca directamente sobre la voz; Whisper solo ayuda si encaja poco.
+- **Si la letra rápida queda dudosa (0.17.1)**: si encaja con la voz menos del 60 % (`alignment.AUDIO_MATCH_SURE`), se repasa con Whisper, que es más lento; la app avisa en la barra de abajo de cuánto tardará de más, y al final se queda la versión que mejor encaje de las dos.
 - `herramientas/medir_letra.py`: banco de pruebas que compara la 0.16 con la 0.17 en el PC, con canciones de JamendoLyrics (tiempos medidos a mano) y con una carpeta de canciones propias.
 
 ## Instalación

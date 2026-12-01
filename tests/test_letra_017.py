@@ -260,3 +260,58 @@ def test_lyrics_job_picks_lyrics_with_the_aligner_and_skips_whisper(libdir, monk
     assert [round(w.start, 1) for w in lyr.words] == [2.0, 2.7, 9.0, 10.0, 14.0, 14.8]
     q.shutdown()
     library.close()
+
+
+# ---- 0.17.1: letra dudosa → repaso con Whisper avisando, y se queda la mejor --------------
+def test_doubtful_lyrics_go_slow_with_notice_and_keep_the_better(libdir, monkeypatch, tmp_path):
+    from karaoke_app import config, jobs as jobs_mod, lyrics_local, lyrics_search
+    from karaoke_app import library as lib
+    from test_lyrics import _wait
+    from tests.test_core import make_song
+
+    library = lib.Library()
+    song = library.import_file(make_song(tmp_path / "cancion.flac", title="Tema", artist="Grupo"))
+    song.stems_dir.mkdir(parents=True)
+    for name in config.STEM_NAMES:
+        write_vocals(song.stem_path(name), active=[(a, b) for _w, a, b in TRUTH], seconds=20.0)
+    library.set_status(song.id, lib.SEPARATED)
+
+    monkeypatch.setattr(lyrics_local, "find_local", lambda *a, **k: None)
+    monkeypatch.setattr(lyrics_search, "candidates", lambda *a, **k: [
+        lyrics_search.LyricsResult("LRCLIB", "Tema", "Grupo", synced="[00:02.00]Tengo frio\n[00:09.00]Mucha lluvia\n"),
+        lyrics_search.LyricsResult("lyrics.ovh", "Tema", "Grupo", plain="Quiero cantar\nContigo hoy\nBailar siempre"),
+    ])
+    # Todo cuenta como dudoso, y Whisper "oye" mal (la letra equivocada): el repaso no mejora
+    monkeypatch.setattr(alignment, "AUDIO_MATCH_SURE", 1.01)
+    calls = []
+
+    def bad_whisper(*a, **k):
+        calls.append(1)
+        tr = from_text("Tengo frio\nMucha lluvia")
+        for w, t in zip(tr.words, (2.0, 2.7, 9.0, 10.0)):
+            w.start, w.end = t, t + 0.5
+        for line in tr.lines:
+            line.start, line.end = line.words[0].start, line.words[-1].end
+        return tr
+
+    monkeypatch.setattr(alignment, "transcribe_vocals", bad_whisper)
+    monkeypatch.setattr(alignment, "get_emitter", lambda *a, **k: FakeEmitter(TRUTH))
+    q = jobs_mod.JobQueue(library, config.Settings())
+    notices = []
+    q.slow_notice.connect(lambda sid, msg: notices.append(msg))
+    q.enqueue_lyrics(song.id)
+    _wait(q, song.id)
+    song = library.get(song.id)
+    assert calls, "la letra dudosa se repasa con Whisper"
+    assert notices and "s más" in notices[0]
+    assert song.lyrics_status == lib.LYR_SYNCED, song.lyrics_error
+    lyr = song.load_lyrics()
+    assert lyr.source == "lyrics.ovh"  # se queda la rápida, que encaja mejor
+    assert [round(w.start, 1) for w in lyr.words] == [2.0, 2.7, 9.0, 10.0, 14.0, 14.8]
+    q.shutdown()
+    library.close()
+
+
+def test_slow_pass_estimate():
+    assert alignment.slow_pass_seconds(240, "turbo") == 20
+    assert alignment.slow_pass_seconds(240, "large-v3") == 50
