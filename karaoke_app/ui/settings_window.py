@@ -501,6 +501,13 @@ class SettingsWindow(QDialog):
             self.device.addItem(label, key)
         self.device.setCurrentIndex(max(0, self.device.findData(s.device)))
         sep.addRow("Procesar con", self.device)
+        self.stem_format = QComboBox()
+        for key, label in config.STEM_FORMATS.items():
+            self.stem_format.addItem(label, key)
+        self.stem_format.setCurrentIndex(max(0, self.stem_format.findData(s.stem_format)))
+        self.stem_format.setToolTip("En .stem.mp4 la batería y el bajo van juntos en «Ritmo». "
+                                    "La separación y la letra salen igual con los dos.")
+        sep.addRow("Guardar pistas en", self.stem_format)
         self.engine_info = QLabel("")
         self.engine_info.setWordWrap(True)
         sep.addRow("", self.engine_info)
@@ -509,7 +516,7 @@ class SettingsWindow(QDialog):
         sep.addRow("", self.btn_engine)
         sep.addRow("", _note("Se aplica a lo que separes a partir de ahora. Para rehacer una canción, "
                              "usa “Más acciones > Volver a separar pistas”."))
-        for combo in (self.mode, self.model, self.device):
+        for combo in (self.mode, self.model, self.device, self.stem_format):
             combo.currentIndexChanged.connect(self._other_changed)
         self._refresh_engine()
         return w
@@ -611,6 +618,7 @@ class SettingsWindow(QDialog):
         s.separation_mode = self.mode.currentData()
         s.demucs_model = self.model.currentData()
         s.device = self.device.currentData()
+        s.stem_format = self.stem_format.currentData()
         s.auto_lyrics = self.auto_lyrics.isChecked()
         s.search_online = self.search_online.isChecked()
         s.auto_transcribe = self.auto_transcribe.isChecked()

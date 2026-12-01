@@ -154,14 +154,37 @@ class Song:
             return p if p.exists() else None
         return None
 
+    @property
+    def stem_file(self) -> Path:
+        """El .stem.mp4 con todas las pistas (canciones separadas desde la 0.16)."""
+        from . import stemfile
+
+        return self.stems_dir / stemfile.FILE_NAME
+
+    def uses_stem_file(self) -> bool:
+        return bool(self.folder) and self.stem_file.exists()
+
     def stem_path(self, name: str) -> Path:
+        """Archivo donde está la pista: el .stem.mp4 (todas juntas) o su FLAC de antes."""
+        if self.uses_stem_file():
+            return self.stem_file
         return self.stems_dir / f"{name}.flac"
 
     def has_stems(self) -> bool:
-        return all(self.stem_path(n).exists() for n in config.REQUIRED_STEMS)
+        if self.uses_stem_file():
+            return True
+        return all((self.stems_dir / f"{n}.flac").exists() for n in config.REQUIRED_STEMS)
 
     def available_stems(self) -> list[str]:
-        return [n for n in config.STEM_NAMES if self.stem_path(n).exists()]
+        if self.uses_stem_file():
+            from . import stemfile
+
+            try:
+                inside = stemfile.track_names(self.stem_file)
+            except Exception:  # noqa: BLE001 - archivo dañado: como si no estuviera separada
+                return []
+            return [n for n in config.STEM_NAMES if n in inside]
+        return [n for n in config.STEM_NAMES if (self.stems_dir / f"{n}.flac").exists()]
 
     @property
     def display_name(self) -> str:
