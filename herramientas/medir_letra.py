@@ -395,11 +395,15 @@ def run_folder(folder: Path, n: int, mode: str, device: str, whisper_model: str)
         if same:
             diffs = [abs(a.start - b.start) for a, b in zip(old.words, new.words)
                      if a.start is not None and b.start is not None]
+        print_fits = ", ".join(f"{f['fit']:+.2f}/{f['good_words']:.0%}" for f in choice.fits)
+        say(f"    elegir: Whisper eligió la {idx + 1}ª (parecido {m.similarity:.2f}); 0.17 la {choice.index + 1}ª · "
+            f"encaje crudo/palabras que se oyen: {print_fits}")
         row = {
             "cancion": f"{meta.artist} – {meta.title}", "letras": len(cands),
             "t_0.16_s": round(t_old, 1), "t_0.17_s": round(t_new, 1),
             "misma_letra": same, "parecido_whisper": round(m.similarity, 2) if m else None,
-            "encaje_0.17": choice.match, "encajes": choice.matches,
+            "encaje_0.17": choice.match, "encajes": choice.matches, "crudo": choice.fits,
+            "whisper_parecidos": [round(lyrics_verify.compare(c, tr).similarity, 2) for c in cands],
             "haria_falta_whisper": whisper_needed,
             "confianza_0.16": round(conf(old), 3), "confianza_0.17": round(conf(new), 3),
             "revisar_0.16": len(alignment.review_lines(old, active)),

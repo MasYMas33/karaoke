@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import threading
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -921,6 +921,7 @@ ENV_HOP = 0.01      # resolución (s) de la envolvente de la voz
 VOICE_DB = -30.0    # nivel (dB respecto a lo más fuerte de la canción) a partir del cual hay voz
 ONSET_SEARCH = 0.12  # cuánto (s) se puede mover el inicio de una palabra hacia el ataque real
 MAX_HOLD = 4.0      # lo máximo (s) que se alarga una palabra mientras la voz sigue sonando
+SNAP_ATTACK = False  # mover el inicio al ataque de la voz: medido el 01-12, no mejora (lo deja igual o peor)
 
 
 def voice_envelope(audio: np.ndarray, smooth: bool = True) -> np.ndarray:
@@ -959,8 +960,9 @@ def follow_voice(words: list[Word], audio: np.ndarray, duration: float | None = 
             continue  # puesta a mano o sin encontrar: no se toca
         prev_end = words[k - 1].end if k > 0 and words[k - 1].end is not None else 0.0
         i = int(round(w.start / hop))
-        # 1) Inicio tras un silencio: al ataque de la voz (el arranque más cercano, ±120 ms)
-        attacks = [j for j in range(max(1, i - search), min(n - 4, i + search + 1))
+        # 1) Inicio tras un silencio: al ataque de la voz (el arranque más cercano, ±120 ms).
+        #    Desactivado: en la medición del 01-12 no mejoró el inicio (ver SNAP_ATTACK)
+        attacks = [] if not SNAP_ATTACK else [j for j in range(max(1, i - search), min(n - 4, i + search + 1))
                    if attack_on[j] and not attack_on[j - 1] and attack_on[j:j + 4].all()
                    and not attack_on[max(0, j - 10):j].any()]
         if attacks:
@@ -1374,6 +1376,7 @@ class Choice:
     lyrics: Lyrics | None
     match: float
     matches: list[float]
+    fits: list[dict] = field(default_factory=list)  # medidas crudas de cada candidata
 
 
 def _candidate_key(lyr: Lyrics) -> tuple:
@@ -1422,6 +1425,7 @@ def choose_and_sync(candidates: list[Lyrics], vocals_path: Path, language: str =
                                 progress=lambda f: report(0.3 + 0.4 * f, "Analizando la voz…"),
                                 check_cancel=check_cancel)
     matches: list[float] = []
+    fits: list[dict] = []
     seen: dict[tuple, int] = {}
     for i, cand in enumerate(candidates):
         check_cancel()
@@ -1429,6 +1433,7 @@ def choose_and_sync(candidates: list[Lyrics], vocals_path: Path, language: str =
         k = _candidate_key(cand)
         if k in seen:
             matches.append(matches[seen[k]])
+            fits.append(fits[seen[k]])
             continue
         seen[k] = i
         trial = copy.deepcopy(cand)
@@ -1437,7 +1442,9 @@ def choose_and_sync(candidates: list[Lyrics], vocals_path: Path, language: str =
         align_lyrics(trial, log_probs, spf, emitter.vocab, duration, active, check_cancel=check_cancel,
                      stats=st)
         matches.append(st.get("match", 0.0))
-    total = [m + (bonus[i] if bonus and i < len(bonus) else 0.0) for i, m in enumerate(matches)]
+        fits.append({"fit": st.get("fit", -9.0), "good_words": st.get("good_words", 0.0)})
+    # Se ordena por la medida cruda (sin recortar a 0..1, para que no empaten)
+    total = [f["fit"] + (bonus[i] if bonus and i < len(bonus) else 0.0) for i, f in enumerate(fits)]
     best = int(np.argmax(total))
     chosen = copy.deepcopy(candidates[best])
     chosen.language = language
@@ -1448,4 +1455,4 @@ def choose_and_sync(candidates: list[Lyrics], vocals_path: Path, language: str =
                  backing_log_probs=backing_lp, audio=audio, stats=st)
     chosen.match = matches[best]
     report(1.0, "Letra sincronizada")
-    return Choice(best, chosen, matches[best], matches)
+    return Choice(best, chosen, matches[best], matches, fits)

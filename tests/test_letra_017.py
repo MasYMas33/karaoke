@@ -164,7 +164,8 @@ def tone(seconds, spans, sr=16000):
     return x.astype(np.float32)
 
 
-def test_follow_voice_moves_start_to_the_attack_and_holds_long_notes():
+def test_follow_voice_moves_start_to_the_attack_and_holds_long_notes(monkeypatch):
+    monkeypatch.setattr(alignment, "SNAP_ATTACK", True)
     audio = tone(6.0, [(1.00, 2.80), (3.0, 3.5)])
     words = [Word("hola", 1.08, 1.40, 0.8), Word("mundo", 3.0, 3.3, 0.7)]
     alignment.follow_voice(words, audio)
@@ -175,6 +176,11 @@ def test_follow_voice_moves_start_to_the_attack_and_holds_long_notes():
     manual = [Word("hola", 1.08, 1.40, None)]
     alignment.follow_voice(manual, audio)
     assert (manual[0].start, manual[0].end) == (1.08, 1.40)
+    # Por defecto (0.17) el inicio no se mueve; solo se alargan las notas largas
+    monkeypatch.setattr(alignment, "SNAP_ATTACK", False)
+    words = [Word("hola", 1.08, 1.40, 0.8)]
+    alignment.follow_voice(words, audio)
+    assert words[0].start == 1.08 and words[0].end == pytest.approx(2.8, abs=0.05)
 
 
 def test_follow_voice_never_overlaps_the_next_word():
