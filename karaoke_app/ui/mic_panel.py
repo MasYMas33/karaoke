@@ -799,6 +799,7 @@ class MicPanel(QWidget):
     def run_latency_test(self) -> None:
         dlg = LatencyDialog(self.player, self.settings, self)
         dlg.exec()
+        self.offset.set_value(self.settings.mic_offset_ms)  # la prueba puede haberlo ajustado
         self.sync_state()
 
 
@@ -917,7 +918,8 @@ class LatencyDialog(QDialog):
         v = QVBoxLayout(self)
         self.text = QLabel("Acerca el micro al altavoz o a los cascos y pulsa Medir. Sonarán cuatro pitidos "
                            "cortos; la música se para un momento.\n\nSe mide el retraso de ida y vuelta: lo que "
-                           "tarda tu voz en salir por los altavoces. Por debajo de 15 ms no se nota al cantar.")
+                           "tarda tu voz en salir por los altavoces. Por debajo de 15 ms no se nota al cantar. "
+                           "Con la medida se ajusta solo el retardo de la puntuación.")
         self.text.setWordWrap(True)
         self.result = QLabel("")
         self.result.setObjectName("songTitle")
@@ -984,6 +986,15 @@ class LatencyDialog(QDialog):
                                 "Comprueba también el canal del micro.")
             return
         self.settings.latency_ms = float(r.roundtrip_ms)
+        # La puntuación ya descuenta lo que dice el controlador; el resto se ajusta solo (0.15.1)
+        from ..latency import score_offset_ms
+        reported = r.reported_ms
+        if reported <= 0:
+            reported = (self.player.input_latency + self.player.output_latency) * 1000.0
+        old_offset = int(self.settings.mic_offset_ms)
+        offset = score_offset_ms(r.roundtrip_ms, reported)
+        self.settings.mic_offset_ms = offset
+        self.player.mic_offset = offset / 1000.0
         self.settings.save()
         if r.roundtrip_ms <= GOOD_MS:
             self.result.setText(f"✓ {r.roundtrip_ms:.0f} ms de ida y vuelta: perfecto para cantar")
@@ -994,6 +1005,8 @@ class LatencyDialog(QDialog):
                     "Ajustes de audio. Si aun así se nota, enciende Direct Monitor en la Scarlett y desmarca "
                     "«Oírme por los altavoces» (te oirás sin efectos, pero sin retraso).")
         rep = f"El controlador dice {r.reported_ms:.0f} ms. " if r.reported_ms > 0 else ""
-        self.detail.setText(rep + "La cifra incluye el camino del sonido por el aire (unos 3 ms por metro). "
+        adj = (f"Retardo de la puntuación ajustado a {offset:+d} ms (antes {old_offset:+d} ms) para que "
+               "tu voz se compare con el punto justo de la canción. ")
+        self.detail.setText(adj + rep + "La cifra incluye el camino del sonido por el aire (unos 3 ms por metro). "
                             + tips)
 

@@ -1,4 +1,4 @@
-# Karaoke IA (versión 0.15 – fases 1 a 5, micro y sonido, modo fiesta, personalización y ajustes ordenados)
+# Karaoke IA (versión 0.15.1 – fases 1 a 5, micro y sonido, modo fiesta, personalización y ajustes ordenados)
 
 Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
 El plan completo está en [PLAN.md](PLAN.md).
@@ -165,6 +165,11 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 ![Ajustes: efectos de voz](docs/captura_ajustes_efectos.png)
 
 ![Ajustes: modo fiesta, para poner canciones en la cola desde el móvil](docs/captura_ajustes_fiesta.png)
+
+### Saltar y latencia más cómodos (0.15.1)
+- **Botón «Saltar ⏭»** en la barra de abajo, junto a Reproducir: se activa cuando hay algo que saltar (la **intro**, una **parte instrumental larga** o **el final**) y hace lo mismo que la tecla **S**. Al pasar el ratón dice qué va a saltar.
+- En la pantalla de karaoke, el aviso de abajo «⏭ Saltar la intro · S» **se puede pulsar** con el ratón (o tocar en una pantalla táctil).
+- La **prueba de latencia ajusta sola el retardo de la puntuación**: la puntuación ya descontaba lo que dice el controlador, y ahora suma lo que el controlador no cuenta (la diferencia entre lo medido y lo dicho). El resultado dice a cuánto queda el mando **Retardo** (Ajustes > Tono y puntuación) y cuánto tenía antes; si no se oye el pitido, no se toca.
 
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.

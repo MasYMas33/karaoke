@@ -154,6 +154,7 @@ class KaraokeCanvas(QWidget):
         self.lyric_style = LyricStyle()  # aspecto de la letra
         self.avatar_for = lambda _name: None  # nombre -> (emoji, color, QImage o None)
         self.skip_hint = ""        # «Saltar la intro» si la tecla S puede saltar algo
+        self.skip_rect: QRectF | None = None  # dónde se dibujó el botón de saltar (se puede pulsar)
         self._paths: dict = {}     # contornos de las líneas ya calculados (no se rehacen cada fotograma)
 
     # ---- utilidades de dibujo ---------------------------------------------
@@ -295,6 +296,7 @@ class KaraokeCanvas(QWidget):
         p.setRenderHint(QPainter.TextAntialiasing)
         self._background(p)
         w, h = float(self.width()), float(self.height())
+        self.skip_rect = None
 
         if not self.has_song:
             self._paint_idle(p, self._paint_qr_side(p, w, h), h)
@@ -784,8 +786,20 @@ class KaraokeCanvas(QWidget):
         return path
 
     def _paint_skip_hint(self, p: QPainter, w: float, h: float) -> None:
-        self._pill(p, QPointF(w / 2, h * 0.92), f"S · {self.skip_hint}", _font(h * 0.022),
-                   QColor(0, 0, 0, 140), TEXT)
+        self.skip_rect = self._pill(p, QPointF(w / 2, h * 0.92), f"⏭  {self.skip_hint}  ·  S",
+                                    _font(h * 0.022), QColor(0, 0, 0, 160), TEXT)
+
+    def skip_hit(self, pos) -> bool:
+        """¿Está `pos` (coordenadas del lienzo) sobre el botón de saltar?"""
+        r = self.skip_rect
+        return bool(self.skip_hint) and r is not None and r.adjusted(-8, -8, 8, 8).contains(QPointF(pos))
+
+    def mouseMoveEvent(self, event):
+        if self.skip_hit(event.position()):
+            self.setCursor(Qt.PointingHandCursor)
+        else:
+            self.unsetCursor()  # el de la ventana (que se esconde solo a los 3 s)
+        super().mouseMoveEvent(event)
 
     def _paint_line(self, p: QPainter, w: float, y: float, index: int, t: float | None, small: bool = False) -> None:
         tl = self.timeline
@@ -1134,6 +1148,8 @@ class KaraokeWindow(QWidget):
         c.state = self.timeline.state(c.t) if self.timeline else None
         c.skip_hint = (self.timeline.skip_label(c.t, c.duration)
                        if self.timeline and player.playing and not c.finished else "")
+        if not c.skip_hint and c.testAttribute(Qt.WA_SetCursor):
+            c.unsetCursor()  # el botón de saltar ya no está: deja que el cursor se esconda
         ses = getattr(host, "singing", None)
         if ses is not None:
             ses.update()
@@ -1196,7 +1212,22 @@ class KaraokeWindow(QWidget):
             self._last_mouse = time.monotonic()
         return super().event(ev)
 
+    def _on_skip_button(self, event) -> bool:
+        c = self.canvas
+        pos = c.mapFrom(self, event.position().toPoint())
+        return event.button() == Qt.LeftButton and c.skip_hit(pos)
+
+    def mousePressEvent(self, event):
+        if self._on_skip_button(event):  # el botón «Saltar la intro» de abajo
+            self.skip()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def mouseDoubleClickEvent(self, event):
+        if self._on_skip_button(event):  # dos clics seguidos en el botón no cambian la pantalla completa
+            event.accept()
+            return
         self.toggle_fullscreen()
 
     def _actions(self) -> list:
