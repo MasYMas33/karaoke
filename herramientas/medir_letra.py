@@ -310,7 +310,6 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
             RESULTS.setdefault("jamendo", {}).setdefault(v, {})[m] = s
             say(f"    {m:<24} {fmt(s)}")
     if not ONLY_PICK:
-        if not ONLY_PICK:
         say("  tiempo de colocar las palabras (todas las canciones y variantes): " +
             ", ".join(f"{m} {t:.1f} s" for m, t in times.items()))
     if right_scores:
