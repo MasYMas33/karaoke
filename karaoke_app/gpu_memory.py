@@ -24,8 +24,9 @@ NEED_GB = {
 # 0.20.1: parte de la memoria de la GPU que puede usar PyTorch. Por encima, PyTorch da un error
 # de memoria (que la app sabe manejar: suelta modelos y trabaja en trozos más pequeños) en vez de
 # pedir más al controlador, que en Windows la sacaría de la RAM sin avisar y todo iría hasta 20
-# veces más lento. Medido el 02-12 en la RTX 5060 de 8 GB: separar llega a 6,3 GB.
-PROCESS_FRACTION = 0.92
+# veces más lento. Medido el 02-12 en la RTX 5060 de 8 GB: separar llega a 6 GB; con 0,92 la GPU
+# entera tocó 7,96 de 8 GB (contexto de CUDA y otros programas van aparte), así que 0,88.
+PROCESS_FRACTION = 0.88
 
 # Para medir lo que pasa sin esta protección (herramientas/medir_vram.py): KARAOKE_VRAM_GUARD=0
 ENABLED = os.environ.get("KARAOKE_VRAM_GUARD", "1") != "0"

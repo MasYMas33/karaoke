@@ -6,7 +6,7 @@ Uso (con el Python de la app instalada, desde la carpeta del código):
 Analiza las canciones (separar + letra) con la cola de trabajos de verdad, en una biblioteca
 temporal y con tus ajustes, dos veces:
 - "sin": como hasta la 0.19.1, todos los modelos se quedan cargados en la GPU.
-- "con": con la protección de la 0.19.2 (gpu_memory.make_room).
+- "con": con la protección de la 0.20.1 (gpu_memory: límite de memoria, soltar modelos, lotes más pequeños).
 Mientras trabaja, cada segundo apunta la memoria de la GPU en uso (dedicada) y, cada pocos
 segundos, la memoria COMPARTIDA que usa el proceso (la RAM del ordenador que el controlador de
 NVIDIA usa cuando la GPU se llena: si sube de unos cientos de MB, va lento).
@@ -177,7 +177,7 @@ def run_mode(mode: str, songs: list[Path], out_json: Path) -> None:
 
 
 def summarize(res: dict) -> list[str]:
-    lines = [f"== {res['mode'].upper()} protección ({'0.19.2' if res['mode'] == 'con' else 'como la 0.19.1'}) ==",
+    lines = [f"== {res['mode'].upper()} protección ({'0.20.1' if res['mode'] == 'con' else 'como la 0.19.1'}) ==",
              f"Total: {res['seconds'] / 60:.1f} min · GPU {res['gpu']} {res['total_gb']:.1f} GB · "
              f"torch {res['torch']} · transformers {res['transformers']}"]
     peak = max((s[1] for s in res["samples"]), default=0)

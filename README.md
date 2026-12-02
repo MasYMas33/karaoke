@@ -221,6 +221,10 @@ Un solo menú a la izquierda con cuatro sitios, y cada cosa en un único lugar:
 - El QR de los móviles, la música entre turnos y los cantantes están en **Turnos**, a la vista mientras se canta. Sus opciones finas siguen en Ajustes > Opciones de la fiesta.
 - Menú rápido del **Micro** en la barra de abajo. Se mantiene todo lo de accesibilidad de la 0.19.1 (foco visible, nombres para el lector de pantalla, contraste).
 
+### La letra ya no se sale de la GPU (0.20.1)
+- Medido en la RTX 5060 de 8 GB: el repaso de la letra con Whisper large-v3 llenaba la GPU y Windows lo pasaba a la RAM; una letra tardaba más de 20 min. Ahora PyTorch tiene un límite (88 % de la GPU): si algo no cabe, se sueltan los modelos de separar y Whisper trabaja con menos trozos a la vez. Esa letra baja a 2 min; 3 canciones completas en 10,6 min sin tocar la RAM.
+- La cola se guarda de una en una (en Windows dos guardados a la vez daban «WinError 32»).
+
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
 
