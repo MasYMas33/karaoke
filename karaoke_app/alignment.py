@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import threading
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -143,6 +143,23 @@ def load_vocals_16k(path: Path) -> np.ndarray:
     return audio
 
 
+def load_backing_16k(path: Path | None) -> np.ndarray | None:
+    """La pista de coros a 16 kHz, o None si no hay o está en silencio (0.17)."""
+    from .audio_io import load_audio
+
+    if path is None or not Path(path).exists():
+        return None
+    try:
+        data, sr = load_audio(Path(path), "backing")
+    except Exception as exc:  # noqa: BLE001 - .stem.mp4 sin pista de coros, archivo dañado…
+        print("Coros: no se pudo leer la pista:", exc)
+        return None
+    audio = _to_16k(data, sr)
+    if audio.size == 0 or float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) < 1e-3:
+        return None  # el modo de separación no saca los coros aparte
+    return audio
+
+
 def prime_vocals_16k(path: Path, data: np.ndarray, sr: int) -> None:
     """Guarda la voz recién separada (aún en memoria) como si se hubiera leído de `path`."""
     audio = _to_16k(np.asarray(data, dtype=np.float32), sr)
@@ -245,7 +262,11 @@ def _star_emission(log_probs: np.ndarray, blank: int, penalty: float) -> np.ndar
 
 def ctc_align(log_probs: np.ndarray, tokens: list[int], blank: int,
               word_starts: list[int] | None = None,
-              star_penalty: float | None = None) -> list[tuple[int, int, float]] | None:
+              star_penalty: float | None = None,
+              token_bounds: tuple[np.ndarray, np.ndarray] | None = None,
+              token_prefer: tuple[np.ndarray, np.ndarray] | None = None,
+              prior_weight: float = 0.0,
+              stats: dict | None = None) -> list[tuple[int, int, float]] | None:
     """Viterbi CTC: para cada token devuelve (primer frame, frame final exclusivo, confianza).
 
     `log_probs` es [frames, vocabulario] (log-softmax). None si el audio es demasiado corto.
@@ -253,6 +274,16 @@ def ctc_align(log_probs: np.ndarray, tokens: list[int], blank: int,
     Con `word_starts` (índice del primer token de cada palabra) y `star_penalty`, entre palabras,
     al principio y al final se puede pasar por un comodín que absorbe lo que se canta y no está
     en la letra, en vez de estirar las palabras de alrededor hasta cubrirlo.
+
+    0.17 – guía por tiempos:
+    - `token_bounds` (frame mínimo y máximo de cada token): fuera de ahí el token no puede sonar.
+      Solo se calculan los estados que caben en cada frame, así que con ventanas estrechas el
+      alineado de una canción entera es mucho más rápido.
+    - `token_prefer` + `prior_weight`: zona preferida de cada token; empezar una palabra fuera de
+      ella cuesta `prior_weight` por frame de distancia, una sola vez (la voz manda; la hora del
+      LRC desempata, por ejemplo entre dos estribillos iguales).
+    - `stats`: si se pasa un dict, se le suman datos del camino ("path_ll", "free_ll",
+      "sound_frames", "star_frames", "token_frames"); ver `audio_match`.
     """
     T = log_probs.shape[0]
     N = len(tokens)
@@ -307,36 +338,112 @@ def ctc_align(log_probs: np.ndarray, tokens: list[int], blank: int,
     for s, offs in enumerate(preds):
         for o in offs:
             allow[o, s] = True
-
-    neg = np.float32(-1e30)
-    cols = np.where(kind_arr >= 0, np.array(tokens + [0])[np.clip(kind_arr, 0, None)], blank)
-    emit = log_probs[:, cols].astype(np.float32)  # [T, S]
-    if use_star:
-        star = _star_emission(log_probs, blank, star_penalty).astype(np.float32)
-        emit[:, kind_arr == -2] = star[:, None]
-    alpha = np.full(S, neg, dtype=np.float32)
-    alpha[starts_ok] = emit[0, starts_ok]
-    back = np.zeros((T, S), dtype=np.int8)
-    # Bucle principal (es lo que más tarda): sin crear arrays nuevos en cada frame
-    cand = np.full((max_off + 1, S), neg, dtype=np.float32)
     blocked = ~allow
     for o in range(1, max_off + 1):
         blocked[o, :o] = True
-    choice = np.empty(S, dtype=np.int8)
-    same = np.empty((max_off + 1, S), dtype=bool)
+
+    # Token "dueño" de cada estado: el propio token, o el anterior para blancos y comodines
+    owner = np.empty(S, dtype=np.int64)
+    prev_k = -1
+    for s, k in enumerate(kind):
+        if k >= 0:
+            prev_k = k
+        owner[s] = prev_k
+
+    # Ventana de frames de cada estado (siempre crecientes: cada frame calcula un tramo seguido)
+    lo = np.zeros(S, dtype=np.int64)
+    hi = np.full(S, T - 1, dtype=np.int64)
+    if token_bounds is not None:
+        tlo = np.clip(np.asarray(token_bounds[0], dtype=np.int64), 0, T - 1)
+        thi = np.clip(np.asarray(token_bounds[1], dtype=np.int64), 0, T - 1)
+        for s, k in enumerate(kind):
+            o = owner[s]
+            if k >= 0:
+                lo[s], hi[s] = tlo[k], thi[k]
+            else:  # blanco o comodín entre el token o y el siguiente
+                lo[s] = tlo[o] if o >= 0 else 0
+                hi[s] = thi[o + 1] if o + 1 < N else T - 1
+        lo = np.maximum.accumulate(lo)
+        hi = np.maximum.accumulate(np.maximum(hi, lo))
+    frames = np.arange(T)
+    band_a = np.searchsorted(hi, frames, side="left")    # primer estado que aún vale en t
+    band_b = np.searchsorted(lo, frames, side="right")   # estados que ya pueden sonar en t
+    if np.any(band_b <= band_a) or band_a[-1] > ends_ok[-1]:
+        return None
+
+    use_prior = token_prefer is not None and prior_weight > 0
+    if use_prior:
+        # El coste se paga una vez, al entrar en la primera letra de cada palabra, y según lo lejos
+        # que esté de su zona preferida: elige dónde va la palabra, no cuánto dura cada letra
+        first_tok = set(word_starts or []) | {0}
+        entry = np.array([k >= 0 and k in first_tok for k in kind])
+        own = np.clip(owner, 0, None)
+        plo = np.asarray(token_prefer[0], dtype=np.int64)[own]
+        phi = np.asarray(token_prefer[1], dtype=np.int64)[own]
+        pw = np.float32(prior_weight)
+
+    neg = np.float32(-1e30)
+    cols = np.where(kind_arr >= 0, np.array(tokens + [0])[np.clip(kind_arr, 0, None)], blank)
+    star_mask = kind_arr == -2
+    star = _star_emission(log_probs, blank, star_penalty).astype(np.float32) if use_star else None
+
+    def emission(t: int, a: int, b: int) -> np.ndarray:
+        e = log_probs[t, cols[a:b]].astype(np.float32)
+        if use_star:
+            m = star_mask[a:b]
+            if m.any():
+                e[m] = star[t]
+        return e
+
+    alpha = np.full(S, neg, dtype=np.float32)
+    a0, b0 = int(band_a[0]), int(band_b[0])
+    e0 = emission(0, a0, b0)
+    for s in starts_ok:
+        if a0 <= s < b0:
+            alpha[s] = e0[s - a0]
+    back = np.zeros((T, S), dtype=np.int8)
+    width = int((band_b - band_a).max())
+    cand_buf = np.full((max_off + 1, width), neg, dtype=np.float32)
+    same_buf = np.empty((max_off + 1, width), dtype=bool)
+    choice_buf = np.empty(width, dtype=np.int8)
+    prev_a = a0
+    # Bucle principal (es lo que más tarda): sin crear arrays grandes en cada frame
     for t in range(1, T):
-        cand[0] = alpha
+        a, b = int(band_a[t]), int(band_b[t])
+        w = b - a
+        cand = cand_buf[:, :w]
+        cand[0] = alpha[a:b]
         for o in range(1, max_off + 1):
-            cand[o, o:] = alpha[:-o]
-        np.copyto(cand, neg, where=blocked)
-        alpha = cand.max(axis=0)
+            src = a - o
+            if src >= 0:
+                cand[o] = alpha[src:b - o]
+            elif -src >= w:
+                cand[o] = neg
+            else:
+                cand[o, :-src] = neg
+                cand[o, -src:] = alpha[0:b - o]
+        np.copyto(cand, neg, where=blocked[:, a:b])
+        if use_prior:
+            idx = np.flatnonzero(entry[a:b])
+            if idx.size:
+                d = np.maximum(plo[a + idx] - t, 0) + np.maximum(t - phi[a + idx], 0)
+                cand[1:, idx] -= pw * d.astype(np.float32)
+        best = cand.max(axis=0)
         # El primer salto que da el máximo (como np.argmax, pero mucho más rápido en este eje)
-        np.equal(cand, alpha, out=same)
+        same = same_buf[:, :w]
+        np.equal(cand, best, out=same)
+        choice = choice_buf[:w]
         for o in range(max_off, -1, -1):
             np.copyto(choice, o, where=same[o])
-        alpha += emit[t]
-        back[t] = choice
-    s = max(ends_ok, key=lambda e: alpha[e])
+        best += emission(t, a, b)
+        if a > prev_a:
+            alpha[prev_a:a] = neg
+        alpha[a:b] = best
+        back[t, a:b] = choice
+        prev_a = a
+    a_end = int(band_a[-1])
+    valid_ends = [e for e in ends_ok if e >= a_end]
+    s = max(valid_ends, key=lambda e: alpha[e])
     if alpha[s] <= neg / 2:
         return None
     path = np.empty(T, dtype=np.int64)
@@ -345,6 +452,7 @@ def ctc_align(log_probs: np.ndarray, tokens: list[int], blank: int,
         s -= int(back[t, s])
 
     spans: list[list] = [[None, None, []] for _ in range(N)]
+    star_frames = 0
     for t, st in enumerate(path):
         k = kind[st]
         if k >= 0:
@@ -352,11 +460,40 @@ def ctc_align(log_probs: np.ndarray, tokens: list[int], blank: int,
                 spans[k][0] = t
             spans[k][1] = t + 1
             spans[k][2].append(log_probs[t, tokens[k]])
+        elif k == -2:
+            star_frames += 1
     out = []
     for k, (a, b, lps) in enumerate(spans):
         if a is None:  # no debería pasar con un camino válido
             a = b = out[-1][1] if out else 0
         out.append((a, b, float(np.exp(np.mean(lps))) if lps else 0.0))
+    if stats is not None:
+        # Lo que "explica" la letra frente a lo mejor que podría explicar el modelo cualquier cosa:
+        # sirve para saber si la letra encaja con la voz (ver `audio_match`)
+        rows = np.arange(T)
+        path_cols = cols[path]
+        ll = log_probs[rows, path_cols].astype(np.float64)
+        if use_star:
+            on_star = star_mask[path]
+            ll[on_star] = star[on_star]
+        best_any = log_probs.max(axis=1)
+        sound = log_probs.argmax(axis=1) != blank
+        stats["star_frames"] = stats.get("star_frames", 0) + star_frames
+        stats["token_frames"] = stats.get("token_frames", 0) + sum(len(x[2]) for x in spans)
+        stats["path_ll"] = stats.get("path_ll", 0.0) + float(ll.sum())
+        stats["free_ll"] = stats.get("free_ll", 0.0) + float(best_any.sum())
+        stats["sound_frames"] = stats.get("sound_frames", 0) + int(sound.sum())
+        # Por token: cuánto peor es su letra que la mejor letra cualquiera en sus frames (0 = la mejor)
+        masked = log_probs.copy()
+        masked[:, blank] = -np.inf
+        best_letter = masked.max(axis=1)
+        gop, voiced = [], []
+        for k in range(N):
+            fr = [t for t in range(out[k][0], out[k][1]) if kind[path[t]] == k]
+            gop.append(float(np.mean(log_probs[fr, tokens[k]] - best_letter[fr])) if fr else -10.0)
+            voiced.append(float(np.mean(sound[fr])) if fr else 0.0)
+        stats["_token_gop"] = gop
+        stats["_token_voiced"] = voiced
     return out
 
 
@@ -592,6 +729,8 @@ def transcribe_vocals(vocals_path: Path, language: str = "", device_pref: str = 
 def free_memory() -> None:
     with _lock:
         _cache.clear()
+    with _emission_lock:
+        _emission_cache.clear()
     try:
         import torch
 
@@ -651,11 +790,25 @@ def make_segments(lyrics: Lyrics, duration: float, active: np.ndarray | None = N
 RETRY_BELOW = 0.35   # confianza media de una línea por debajo de la cual se busca en más sitio
 RETRY_MARGIN = 2.5   # segundos extra a cada lado al repetir la búsqueda de una línea
 
+# 0.17: los tiempos por línea del LRC guían el alineado de toda la canción de una pasada, en vez
+# de encerrar cada línea en su ventana. Así una línea con la hora mal puesta se encuentra igual,
+# las palabras no se meten en la línea de al lado y la canción sale ordenada de principio a fin.
+GUIDE_WINDOW = 8.0   # segundos que una línea puede alejarse de su hora en el LRC
+GUIDE_MARGIN = 0.6   # segundos alrededor de la hora del LRC sin ningún coste
+GUIDE_WEIGHT = 2.0   # coste (log-probabilidad) por segundo fuera de esa zona, una vez por palabra
+OFFSET_MIN = 0.75    # desfase mínimo (s) de todo el LRC para corregirlo (otra edición de la canción)
+OFFSET_SPREAD = 1.0  # las líneas deben coincidir en el desfase con esta tolerancia (s)
+
 
 def _align_words(words: list[Word], log_probs: np.ndarray, f0: int, f1: int, sec_per_frame: float,
                  vocab: Vocab, language: str = "", star_penalty: float | None = STAR_PENALTY,
-                 t0: float = 0.0) -> float | None:
-    """Alinea `words` dentro de los frames [f0, f1). Devuelve la confianza media (None si no se pudo)."""
+                 t0: float = 0.0, bounds: list[tuple[float, float]] | None = None,
+                 prefer: list[tuple[float, float]] | None = None, prior_weight: float = 0.0,
+                 stats: dict | None = None) -> float | None:
+    """Alinea `words` dentro de los frames [f0, f1). Devuelve la confianza media (None si no se pudo).
+
+    `bounds` / `prefer` (segundos, uno por palabra): dónde puede ir y dónde se prefiere cada palabra.
+    """
     tokens, owners, starts = [], [], []
     for wi, w in enumerate(words):
         ids = vocab.encode_word(w.text, language)
@@ -666,15 +819,38 @@ def _align_words(words: list[Word], log_probs: np.ndarray, f0: int, f1: int, sec
     for w in words:
         w.start = w.end = w.score = None
     f1 = min(f1, log_probs.shape[0])
-    spans = ctc_align(log_probs[f0:f1], tokens, vocab.blank, starts, star_penalty) if f1 > f0 else None
+    if f1 <= f0 or not tokens:
+        return None
+
+    def frames(pairs, rounding):
+        lo = [int(np.floor((pairs[wi][0] - t0) / sec_per_frame)) - f0 for wi in owners]
+        hi = [int(rounding((pairs[wi][1] - t0) / sec_per_frame)) - f0 for wi in owners]
+        return np.array(lo), np.array(hi)
+
+    tb = frames(bounds, np.ceil) if bounds is not None else None
+    tp = frames(prefer, np.ceil) if prefer is not None else None
+    spans = ctc_align(log_probs[f0:f1], tokens, vocab.blank, starts, star_penalty,
+                      token_bounds=tb, token_prefer=tp, prior_weight=prior_weight * sec_per_frame,
+                      stats=stats)
     if not spans:
         return None
+    if stats is not None and "_token_gop" in stats:
+        gop = stats.pop("_token_gop")
+        voiced = stats.pop("_token_voiced", [1.0] * len(gop))
+        per_word: dict[int, list[tuple[float, float]]] = {}
+        for g, v, wi in zip(gop, voiced, owners):
+            per_word.setdefault(wi, []).append((g, v))
+        # Una palabra "se oye" si sus letras son (casi) lo que más suena y además suena algo
+        good = sum(1 for v in per_word.values()
+                   if np.mean([g for g, _ in v]) > GOOD_WORD_GOP and np.mean([x for _, x in v]) >= 0.5)
+        stats["good_words"] = stats.get("good_words", 0) + good
+        stats["words"] = stats.get("words", 0) + len(words)
     scores: dict[int, list[float]] = {}
     for (a, b, conf), wi in zip(spans, owners):
-        ta, tb = t0 + (f0 + a) * sec_per_frame, t0 + (f0 + b) * sec_per_frame
+        ta, tb_ = t0 + (f0 + a) * sec_per_frame, t0 + (f0 + b) * sec_per_frame
         w = words[wi]
         w.start = ta if w.start is None else min(w.start, ta)
-        w.end = tb if w.end is None else max(w.end, tb)
+        w.end = tb_ if w.end is None else max(w.end, tb_)
         scores.setdefault(wi, []).append(conf)
     for wi, sc in scores.items():
         words[wi].score = round(float(np.mean(sc)), 3)
@@ -691,41 +867,309 @@ def _restore(words: list[Word], snap: list[tuple]) -> None:
         w.start, w.end, w.score = a, b, c
 
 
-def align_lyrics(lyrics: Lyrics, log_probs: np.ndarray, sec_per_frame: float, vocab: Vocab,
-                 duration: float, active: np.ndarray | None = None,
-                 progress=None, check_cancel=None, star_penalty: float | None = STAR_PENALTY) -> Lyrics:
-    """Pone inicio y fin a cada palabra de `lyrics` (modifica y devuelve el mismo objeto).
+# ---- coros (0.17) ----------------------------------------------------------------
+BACKING_MIN = 0.25  # confianza mínima en la pista de coros; si no, se buscan en la voz principal
 
-    Si una línea con tiempo propio (LRC) sale con poca confianza, se vuelve a buscar en una
-    ventana más ancha y se queda la mejor de las dos: así se arreglan líneas que en la letra de
-    internet están adelantadas o atrasadas uno o dos segundos.
+
+def backing_flags(line: Line) -> list[bool]:
+    """Qué palabras de la línea van entre paréntesis (las canta normalmente el coro)."""
+    depth = 0
+    out = []
+    for w in line.words:
+        t = w.text
+        opens = t.count("(") + t.count("[")
+        closes = t.count(")") + t.count("]")
+        out.append(depth > 0 or t.startswith(("(", "[")))
+        depth = max(0, depth + opens - closes)
+    return out
+
+
+def _align_backing(lines: list[Line], flags: dict[int, bool], lead_lp: np.ndarray, backing_lp: np.ndarray,
+                   spf: float, vocab: Vocab, language: str, duration: float,
+                   star_penalty: float | None) -> None:
+    """Coloca las palabras entre paréntesis en la pista de coros, entre las palabras de alrededor."""
+    seq = [w for line in lines for w in line.words]
+    i = 0
+    while i < len(seq):
+        if not flags.get(id(seq[i])):
+            i += 1
+            continue
+        j = i
+        while j < len(seq) and flags.get(id(seq[j])):
+            j += 1
+        group = seq[i:j]
+        prev = next((w for w in reversed(seq[:i]) if not flags.get(id(w)) and w.start is not None), None)
+        nxt = next((w for w in seq[j:] if not flags.get(id(w)) and w.start is not None), None)
+        left = prev.start if prev is not None else None
+        right = nxt.end if nxt is not None else None
+        if left is None:
+            left = max(0.0, (right if right is not None else duration) - 15.0)
+        if right is None:
+            right = min(duration, left + 15.0)
+        left, right = max(0.0, left - 0.3), min(duration, right + 0.3)
+        f0, f1 = int(left / spf), int(np.ceil(right / spf))
+        best = None
+        for lp in (backing_lp, lead_lp):
+            sc = _align_words(group, lp, f0, f1, spf, vocab, language, star_penalty)
+            if sc is not None and (best is None or sc > best[0]):
+                best = (sc, _snapshot(group))
+            if best is not None and best[0] >= BACKING_MIN:
+                break  # en los coros se oye bien: no hace falta probar en la voz principal
+        if best is not None:
+            _restore(group, best[1])
+        fill_missing(group, left, right)
+        i = j
+
+
+# ---- seguir a la voz (0.17) ---------------------------------------------------------
+ENV_HOP = 0.01      # resolución (s) de la envolvente de la voz
+VOICE_DB = -30.0    # nivel (dB respecto a lo más fuerte de la canción) a partir del cual hay voz
+ONSET_SEARCH = 0.12  # cuánto (s) se puede mover el inicio de una palabra hacia el ataque real
+MAX_HOLD = 4.0      # lo máximo (s) que se alarga una palabra mientras la voz sigue sonando
+SNAP_ATTACK = False  # mover el inicio al ataque de la voz: medido el 01-12, no mejora (lo deja igual o peor)
+
+
+def voice_envelope(audio: np.ndarray, smooth: bool = True) -> np.ndarray:
+    """Nivel de la voz cada 10 ms, en dB respecto a lo más fuerte de la canción (percentil 95)."""
+    n = int(ENV_HOP * SAMPLE_RATE)
+    frames = len(audio) // n
+    if frames == 0:
+        return np.zeros(0, dtype=np.float32)
+    power = np.mean(audio[: frames * n].reshape(frames, n).astype(np.float64) ** 2, axis=1)
+    if smooth:
+        k = 3  # suavizado de 30 ms para que no tiemble en las notas largas
+        power = np.convolve(power, np.ones(k) / k, mode="same")
+    rms = np.sqrt(power + 1e-12)
+    ref = np.percentile(rms, 95) + 1e-9
+    return (20 * np.log10(rms / ref + 1e-12)).astype(np.float32)
+
+
+def follow_voice(words: list[Word], audio: np.ndarray, duration: float | None = None) -> None:
+    """Ajusta lo que el alineado no ve bien en la voz cantada (solo palabras puestas por la IA).
+
+    - Una palabra que empieza tras un silencio empieza cuando arranca la voz (±120 ms).
+    - Si la voz sigue sonando al acabar la palabra (una nota larga), la palabra se alarga hasta
+      que calla, sin pisar la siguiente: así el relleno de la letra sigue a la nota.
     """
+    env = voice_envelope(audio)
+    if env.size == 0:
+        return
+    on = env > VOICE_DB                            # para alargar notas (suavizado)
+    attack_on = voice_envelope(audio, smooth=False) > VOICE_DB  # para el ataque (sin adelantarlo)
+    total = duration if duration is not None else len(audio) / SAMPLE_RATE
+    hop = ENV_HOP
+    n = len(on)
+    search = int(round(ONSET_SEARCH / hop))
+    for k, w in enumerate(words):
+        if w.start is None or w.end is None or not w.score:
+            continue  # puesta a mano o sin encontrar: no se toca
+        prev_end = words[k - 1].end if k > 0 and words[k - 1].end is not None else 0.0
+        i = int(round(w.start / hop))
+        # 1) Inicio tras un silencio: al ataque de la voz (el arranque más cercano, ±120 ms).
+        #    Desactivado: en la medición del 01-12 no mejoró el inicio (ver SNAP_ATTACK)
+        attacks = [] if not SNAP_ATTACK else [j for j in range(max(1, i - search), min(n - 4, i + search + 1))
+                   if attack_on[j] and not attack_on[j - 1] and attack_on[j:j + 4].all()
+                   and not attack_on[max(0, j - 10):j].any()]
+        if attacks:
+            t = min(attacks, key=lambda j: abs(j - i)) * hop
+            if prev_end <= t < w.end - 0.05:
+                w.start = t
+        # 2) Final: mientras la voz siga sonando (nota larga), hasta la siguiente palabra
+        nxt = words[k + 1].start if k + 1 < len(words) and words[k + 1].start is not None else total
+        if nxt - w.end > 0.05:
+            e = int(round(w.end / hop))
+            lim = min(n, int((min(nxt - 0.02, w.end + MAX_HOLD)) / hop))
+            j = e
+            while j < lim and on[j]:
+                j += 1
+            if j > e:
+                w.end = j * hop
+
+
+# ---- cuánto encaja una letra con la voz (0.17) ----------------------------------------
+AUDIO_MATCH_MIN = 0.40  # por debajo, la letra elegida no se da por buena sin Whisper (medido el 01-12)
+# 0.17.1: entre AUDIO_MATCH_MIN y esto la letra rápida se da por dudosa: se repasa con Whisper
+# (más lento, se avisa) y se queda la que mejor encaje de las dos.
+AUDIO_MATCH_SURE = 0.60
+WHISPER_RATE = {"turbo": 0.06, "large-v3": 0.18}  # segundos de Whisper por segundo de canción (RTX 5060)
+
+
+def slow_pass_seconds(duration: float, whisper_model: str = "turbo") -> int:
+    """Lo que tarda de más el repaso con Whisper, más o menos (para avisar)."""
+    rate = WHISPER_RATE.get(whisper_model, WHISPER_RATE["turbo"])
+    return int(round((5.0 + rate * max(30.0, duration or 240.0)) / 5.0) * 5)
+
+
+GOOD_WORD_GOP = -1.5  # una palabra "se oye" si su letra va, de media, a menos de esto de la mejor
+
+
+def audio_fit(stats: dict, star_penalty: float | None = STAR_PENALTY) -> dict:
+    """Medidas crudas de encaje (para elegir entre letras y para el banco de pruebas)."""
+    sound = stats.get("sound_frames", 0) or 1
+    loss = max(0.0, stats.get("free_ll", 0.0) - stats.get("path_ll", 0.0))
+    return {"fit": round(1.0 - loss / (sound * (star_penalty or 1.0)), 3),
+            "good_words": round(stats.get("good_words", 0) / max(1, stats.get("words", 0)), 3)}
+
+
+def audio_match(stats: dict, star_penalty: float | None = STAR_PENALTY) -> float:
+    """0..1: qué parte de las palabras de la letra se oyen en la voz (sin Whisper).
+
+    Una palabra se oye si, donde la coloca el alineado, sus letras son lo que más suena (o
+    casi) y además suena voz. Medido el 01-12 con JamendoLyrics: la letra buena saca 0,36-0,97
+    (en inglés con voz procesada, 0,4-0,7) y la de otra canción como mucho 0,27; ordena bien
+    las candidatas en 12 de 12 canciones.
+    """
+    words = stats.get("words", 0)
+    if not words:
+        return 0.0
+    return round(stats.get("good_words", 0) / words, 3)
+
+
+# ---- alineado de la letra completa --------------------------------------------------
+def _line_windows(lines: list[Line], duration: float) -> list[tuple[float, float]]:
+    """Desde la hora de cada línea hasta (al menos) la hora de la siguiente."""
+    out = []
+    for i, line in enumerate(lines):
+        nxt = lines[i + 1].start if i + 1 < len(lines) else None
+        end = line.end if line.end is not None else (nxt if nxt is not None else duration)
+        if nxt is not None:
+            end = max(end, nxt)
+        out.append((line.start, min(duration, max(end, line.start + 0.5))))
+    return out
+
+
+def _align_guided(units, windows, log_probs, spf, vocab, language, duration, star_penalty,
+                  offset: float = 0.0, stats: dict | None = None) -> float | None:
+    words, bounds, prefer = [], [], []
+    for (line, ws), (s, e) in zip(units, windows):
+        s, e = s + offset, e + offset
+        for w in ws:
+            words.append(w)
+            bounds.append((max(0.0, s - GUIDE_WINDOW), min(duration, e + GUIDE_WINDOW)))
+            prefer.append((s - GUIDE_MARGIN, e + GUIDE_MARGIN))
+    if not words:
+        return None
+    return _align_words(words, log_probs, 0, log_probs.shape[0], spf, vocab, language, star_penalty,
+                        bounds=bounds, prefer=prefer, prior_weight=GUIDE_WEIGHT, stats=stats)
+
+
+def _guided_offset(units, windows) -> float:
+    """Desfase común de todas las líneas respecto al LRC (otra edición de la canción), o 0."""
+    diffs = [ws[0].start - s for (_line, ws), (s, _e) in zip(units, windows)
+             if ws and ws[0].start is not None and (ws[0].score or 0) >= 0.3]
+    if len(diffs) < 4:
+        return 0.0
+    diffs.sort()
+    med = diffs[len(diffs) // 2]
+    spread = sorted(abs(d - med) for d in diffs)[len(diffs) // 2]
+    if abs(med) < OFFSET_MIN or spread > OFFSET_SPREAD:
+        return 0.0
+    return round(med, 2)
+
+
+def _align_segments(lyrics, flags, log_probs, spf, vocab, language, duration, active,
+                    star_penalty, progress, check_cancel, stats: dict | None = None) -> None:
+    """El método de antes de la 0.17: cada línea en su ventana (LRC) o la canción entera."""
     segments = make_segments(lyrics, duration, active)
-    language = lyrics.language
     prev_end = 0.0
     for si, seg in enumerate(segments):
         if check_cancel:
             check_cancel()
-        words = [w for line in seg.lines for w in line.words]
-        to_f = lambda t: int(t / sec_per_frame)  # noqa: E731
-        score = _align_words(words, log_probs, to_f(seg.start), int(np.ceil(seg.end / sec_per_frame)),
-                             sec_per_frame, vocab, language, star_penalty)
+        words = [w for line in seg.lines for w in line.words if not flags.get(id(w))]
+        to_f = lambda t: int(t / spf)  # noqa: E731
+        seg_stats: dict = {}
+        score = _align_words(words, log_probs, to_f(seg.start), int(np.ceil(seg.end / spf)),
+                             spf, vocab, language, star_penalty, stats=seg_stats)
         if seg.timed and (score is None or score < RETRY_BELOW):
             first = _snapshot(words)
             wide_a = max(0.0, prev_end - 0.1, seg.start - RETRY_MARGIN)
             wide_b = min(duration, seg.end + RETRY_MARGIN)
-            wide = _align_words(words, log_probs, to_f(wide_a), int(np.ceil(wide_b / sec_per_frame)),
-                                sec_per_frame, vocab, language, star_penalty)
+            wide_stats: dict = {}
+            wide = _align_words(words, log_probs, to_f(wide_a), int(np.ceil(wide_b / spf)),
+                                spf, vocab, language, star_penalty, stats=wide_stats)
             if wide is None or (score is not None and wide <= score + 0.05):
                 _restore(words, first)  # la primera era igual o mejor
+            else:
+                seg_stats = wide_stats
+        if stats is not None:
+            for k, v in seg_stats.items():
+                stats[k] = stats.get(k, 0) + v
         fill_missing(words, seg.start, seg.end)
-        for line in seg.lines:
-            line.update_bounds()
         ends = [w.end for w in words if w.end is not None]
         if ends:
             prev_end = max(prev_end, max(ends))
         if progress:
             progress((si + 1) / len(segments))
+
+
+def align_lyrics(lyrics: Lyrics, log_probs: np.ndarray, sec_per_frame: float, vocab: Vocab,
+                 duration: float, active: np.ndarray | None = None,
+                 progress=None, check_cancel=None, star_penalty: float | None = STAR_PENALTY,
+                 backing_log_probs: np.ndarray | None = None, audio: np.ndarray | None = None,
+                 guided: bool = True, stats: dict | None = None) -> Lyrics:
+    """Pone inicio y fin a cada palabra de `lyrics` (modifica y devuelve el mismo objeto).
+
+    - Con tiempos por línea (LRC), la canción entera de una pasada con esos tiempos como guía
+      (`guided`); si todas las líneas llegan desplazadas lo mismo, se corrige y se repite.
+    - Sin tiempos, la canción entera de una vez.
+    - `backing_log_probs`: las palabras entre paréntesis se buscan en la pista de coros.
+    - `audio` (voz a 16 kHz): inicio y final de cada palabra ajustados a la voz (`follow_voice`).
+    - `stats["match"]`: cuánto encaja la letra con la voz (ver `audio_match`).
+    """
+    language = lyrics.language
+    spf = sec_per_frame
+    lines = [l for l in lyrics.lines if l.words]
+    flags: dict[int, bool] = {}
+    if backing_log_probs is not None:
+        for line in lines:
+            for w, f in zip(line.words, backing_flags(line)):
+                if f:
+                    flags[id(w)] = True
+        if flags and len(flags) == sum(len(l.words) for l in lines):
+            flags = {}  # todo entre paréntesis: no es un coro, es la letra
+    units = [(line, [w for w in line.words if not flags.get(id(w))]) for line in lines]
+    lead = [w for _line, ws in units for w in ws]
+    timed = bool(lines) and all(l.start is not None for l in lines)
+
+    done = False
+    if timed and guided:
+        if check_cancel:
+            check_cancel()
+        windows = _line_windows(lines, duration)
+        main_stats: dict = {}
+        score = _align_guided(units, windows, log_probs, spf, vocab, language, duration, star_penalty,
+                              stats=main_stats)
+        if score is not None:
+            done = True
+            offset = _guided_offset(units, windows)
+            if offset:
+                first = _snapshot(lead)
+                again_stats: dict = {}
+                again = _align_guided(units, windows, log_probs, spf, vocab, language, duration,
+                                      star_penalty, offset=offset, stats=again_stats)
+                if again is None or again < score:
+                    _restore(lead, first)
+                else:
+                    main_stats = again_stats
+                    print(f"Letra: los tiempos del LRC van {offset:+.2f} s desplazados; se corrigen")
+            fill_missing(lead, max(0.0, windows[0][0] - GUIDE_WINDOW), duration)
+            if progress:
+                progress(1.0)
+    if not done:
+        main_stats = {}
+        _align_segments(lyrics, flags, log_probs, spf, vocab, language, duration, active,
+                        star_penalty, progress, check_cancel, stats=main_stats)
+    if stats is not None:
+        stats.update(main_stats)
+        stats["match"] = audio_match(main_stats, star_penalty)
+        stats.update(audio_fit(main_stats, star_penalty))
+    if flags:
+        _align_backing(lines, flags, log_probs, backing_log_probs, spf, vocab, language, duration,
+                       star_penalty)
+    if audio is not None:
+        follow_voice(lead, audio, duration)
+    for line in lyrics.lines:
+        line.update_bounds()
     polish(lyrics, duration)
     return lyrics
 
@@ -826,6 +1270,47 @@ def even_spread(lyrics: Lyrics, duration: float, active: np.ndarray | None = Non
     return lyrics
 
 
+_emission_cache: dict = {}  # (archivo, emisor) → (log_probs, spf); la voz y los coros de la última
+_emission_lock = threading.Lock()
+
+
+def _emissions(emitter, audio: np.ndarray, key, progress=None, check_cancel=None):
+    """Probabilidades por letra de la voz; se recuerdan para no repetirlas en la misma canción."""
+    full_key = (key, id(emitter)) if key is not None else None
+    with _emission_lock:
+        hit = _emission_cache.get(full_key) if full_key is not None else None
+    if hit is not None:
+        if progress:
+            progress(1.0)
+        return hit
+    out = emitter(audio, progress=progress, check_cancel=check_cancel)
+    if full_key is not None:
+        with _emission_lock:
+            while len(_emission_cache) >= 2:
+                _emission_cache.pop(next(iter(_emission_cache)))
+            _emission_cache[full_key] = out
+    return out
+
+
+def _backing_emissions(lyrics: Lyrics, emitter, backing_path, vocals_key, check_cancel=None):
+    """Probabilidades de la pista de coros, solo si la letra tiene algo entre paréntesis."""
+    if backing_path is None or not any(any(backing_flags(l)) for l in lyrics.lines if l.words):
+        return None
+    backing = load_backing_16k(backing_path)
+    if backing is None:
+        return None
+    key = ("coros", vocals_key) if vocals_key is not None else None
+    lp, _spf = _emissions(emitter, backing, key, check_cancel=check_cancel)
+    return lp
+
+
+def _safe_key(path: Path):
+    try:
+        return _file_key(path)
+    except OSError:
+        return None
+
+
 def synchronize(
     vocals_path: Path,
     lyrics: Lyrics | None,
@@ -837,8 +1322,14 @@ def synchronize(
     _transcriber=None,
     whisper_model: str = "turbo",
     align_mode: str = "auto",
+    backing_path: Path | None = None,
+    stats: dict | None = None,
 ) -> Lyrics:
-    """Proceso completo: (transcribir si no hay letra) + alinear palabra a palabra."""
+    """Proceso completo: (transcribir si no hay letra) + alinear palabra a palabra.
+
+    `backing_path`: archivo con la pista de coros (para las palabras entre paréntesis).
+    `stats["match"]`: cuánto encaja la letra con la voz según el alineado (0..1).
+    """
 
     def report(frac: float, msg: str):
         if progress:
@@ -880,11 +1371,103 @@ def synchronize(
     check_cancel()
     analyse = sub(loaded, 0.9)
     analyse(0.0, "Analizando la voz…")
-    log_probs, spf = emitter(audio, progress=lambda f: analyse(f, "Analizando la voz…"),
-                             check_cancel=check_cancel)
+    key = _safe_key(vocals_path)
+    log_probs, spf = _emissions(emitter, audio, key, progress=lambda f: analyse(f, "Analizando la voz…"),
+                                check_cancel=check_cancel)
+    backing_lp = _backing_emissions(lyrics, emitter, backing_path, key, check_cancel)
     report(0.9, "Colocando cada palabra…")
     align_lyrics(lyrics, log_probs, spf, emitter.vocab, duration, active,
                  progress=lambda f: report(0.9 + 0.09 * f, "Colocando cada palabra…"),
-                 check_cancel=check_cancel)
+                 check_cancel=check_cancel, backing_log_probs=backing_lp, audio=audio, stats=stats)
     report(1.0, "Letra sincronizada")
     return lyrics
+
+
+@dataclass
+class Choice:
+    """Resultado de `choose_and_sync`: la letra elegida ya sincronizada (o None) y por qué."""
+    index: int
+    lyrics: Lyrics | None
+    match: float
+    matches: list[float]
+    fits: list[dict] = field(default_factory=list)  # medidas crudas de cada candidata
+
+
+def _candidate_key(lyr: Lyrics) -> tuple:
+    words = tuple(unicodedata.normalize("NFKD", w.text).lower() for w in lyr.words)
+    times = tuple(round(l.start, 1) for l in lyr.lines if l.words) if lyr.has_line_times() else ()
+    return words, times
+
+
+def choose_and_sync(candidates: list[Lyrics], vocals_path: Path, language: str = "",
+                    device_pref: str = "auto", bonus: list[float] | None = None,
+                    progress: ProgressFn | None = None, cancel_event: threading.Event | None = None,
+                    align_mode: str = "auto", backing_path: Path | None = None,
+                    _emitter=None) -> Choice:
+    """0.17: elige entre varias letras la que mejor encaja con la voz, sin Whisper.
+
+    El modelo de alineado escucha la voz una sola vez; cada candidata se coloca sobre ella y se
+    puntúa con `audio_match`. La ganadora se devuelve ya sincronizada. Si ninguna llega a
+    `AUDIO_MATCH_MIN`, quien llama puede comprobarlo con Whisper como antes.
+    """
+    import copy
+
+    def report(frac: float, msg: str):
+        if progress:
+            progress(round(max(0.0, min(1.0, frac)), 4), msg)
+
+    def check_cancel():
+        if cancel_event is not None and cancel_event.is_set():
+            raise Cancelled()
+
+    if not candidates:
+        return Choice(-1, None, 0.0, [])
+    report(0.0, "Leyendo la pista de voz…")
+    audio = load_vocals_16k(vocals_path)
+    duration = len(audio) / SAMPLE_RATE
+    active = vocal_activity(audio)
+    longest = max(candidates, key=lambda c: len(c.words))
+    language = language or longest.language or detect_language(longest.text) or "es"
+    if align_model_for(language, align_mode) is None and _emitter is None:
+        return Choice(-1, None, 0.0, [])
+    device = pick_device(device_pref)
+    emitter = _emitter or get_emitter(language, device, lambda f, m: report(0.3 * f, m),
+                                      cancel_event, align_mode)
+    check_cancel()
+    key = _safe_key(vocals_path)
+    log_probs, spf = _emissions(emitter, audio, key,
+                                progress=lambda f: report(0.3 + 0.4 * f, "Analizando la voz…"),
+                                check_cancel=check_cancel)
+    matches: list[float] = []
+    fits: list[dict] = []
+    seen: dict[tuple, int] = {}
+    for i, cand in enumerate(candidates):
+        check_cancel()
+        report(0.7 + 0.25 * i / len(candidates), "Comprobando qué letra encaja con la voz…")
+        k = _candidate_key(cand)
+        if k in seen:
+            matches.append(matches[seen[k]])
+            fits.append(fits[seen[k]])
+            continue
+        seen[k] = i
+        trial = copy.deepcopy(cand)
+        trial.language = language
+        st: dict = {}
+        align_lyrics(trial, log_probs, spf, emitter.vocab, duration, active, check_cancel=check_cancel,
+                     stats=st)
+        matches.append(st.get("match", 0.0))
+        fits.append({"fit": st.get("fit", -9.0), "good_words": st.get("good_words", 0.0)})
+    # Gana la que más palabras se oyen; con empate, la que mejor explica la voz (fit)
+    total = [m + (bonus[i] if bonus and i < len(bonus) else 0.0) + 1e-3 * np.tanh(fits[i]["fit"])
+             for i, m in enumerate(matches)]
+    best = int(np.argmax(total))
+    chosen = copy.deepcopy(candidates[best])
+    chosen.language = language
+    report(0.95, "Colocando cada palabra…")
+    backing_lp = _backing_emissions(chosen, emitter, backing_path, key, check_cancel)
+    st = {}
+    align_lyrics(chosen, log_probs, spf, emitter.vocab, duration, active, check_cancel=check_cancel,
+                 backing_log_probs=backing_lp, audio=audio, stats=st)
+    chosen.match = matches[best]
+    report(1.0, "Letra sincronizada")
+    return Choice(best, chosen, matches[best], matches, fits)

@@ -180,6 +180,7 @@ class MainWindow(QMainWindow):
         jobs.progress.connect(self._on_progress)
         jobs.status_changed.connect(self._on_status_changed)
         jobs.failed.connect(self._on_failed)
+        jobs.slow_notice.connect(self._on_slow_notice)
 
         jobs.queue_changed.connect(self._queue_changed)
         self.scanner = FolderScanner(library)
@@ -1958,6 +1959,12 @@ class MainWindow(QMainWindow):
             self.song_status.setText(msg)
             self.job_bar.setValue(int(frac * 1000))
             self.job_bar.show()
+
+    def _on_slow_notice(self, song_id: int, msg: str) -> None:
+        """La letra de una canción va por el camino lento: avisar aunque no esté seleccionada."""
+        song = self.library.get(song_id)
+        name = f"«{song.title}»: " if song and song.title else ""
+        self.statusBar().showMessage(name + msg, 20000)
 
     def _on_status_changed(self, song_id: int) -> None:
         song = self.library.get(song_id)

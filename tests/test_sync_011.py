@@ -217,6 +217,8 @@ def test_lyrics_job_corrects_shifted_lrc(libdir, monkeypatch, tmp_path):
         return lyr
 
     monkeypatch.setattr(alignment, "synchronize", fake_sync)
+    # 0.17: aquí se prueba la comprobación con Whisper (cuando ninguna letra encaja con la voz)
+    monkeypatch.setattr(alignment, "choose_and_sync", lambda *a, **k: alignment.Choice(-1, None, 0.0, []))
     q = jobs_mod.JobQueue(library, config.Settings(align_mode="mms"))
     q.enqueue_lyrics(song.id)
     _wait(q, song.id)
