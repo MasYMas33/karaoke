@@ -318,6 +318,8 @@ def test_batched_emissions_match_one_by_one():
 # ---- una sola ventana ----------------------------------------------------------------------------
 def test_second_instance_brings_the_first_to_front(tmp_path):
     pytest.importorskip("PySide6")
+    import subprocess
+
     from PySide6.QtWidgets import QApplication
 
     from karaoke_app import single_instance
@@ -329,20 +331,19 @@ def test_second_instance_brings_the_first_to_front(tmp_path):
     server = single_instance.InstanceServer(name)
     shown = []
     server.show_requested.connect(lambda: shown.append(1))
-    done = threading.Event()
-    result = []
-
-    def second():
-        result.append(single_instance.tell_running(name, 2000))
-        done.set()
-
-    threading.Thread(target=second, daemon=True).start()
-    end = time.monotonic() + 5
-    while time.monotonic() < end and not (done.is_set() and shown):
+    # La "segunda ventana" es otro proceso, como cuando se abre la app dos veces
+    code = ("import sys; from PySide6.QtCore import QCoreApplication; a = QCoreApplication([]); "
+            "from karaoke_app import single_instance as s; "
+            f"sys.exit(0 if s.tell_running({name!r}, 3000) else 1)")
+    proc = subprocess.Popen([sys.executable, "-c", code], cwd=str(ROOT))
+    end = time.monotonic() + 15
+    while time.monotonic() < end and (proc.poll() is None or not shown):
         app.processEvents()
         time.sleep(0.01)
-    assert result == [True] and shown
+    assert proc.wait(5) == 0 and shown
     server.server.close()
+    server.deleteLater()
+    app.processEvents()
 
 
 # ---- tabla de la biblioteca ----------------------------------------------------------------------
