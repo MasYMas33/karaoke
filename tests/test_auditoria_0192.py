@@ -476,7 +476,8 @@ def test_whisper_halves_batch_when_gpu_is_full(monkeypatch):
 
     t.pipe = pipe
     assert t(np.zeros(16000, np.float32), "es") == [(0.0, 1.0, "hola")]
-    assert sizes == [8, 4, 2] and t.batch_size == 2 and len(released) == 2
+    assert sizes == [8, 4, 2] and len(released) == 2
+    assert t.batch_size == 8  # 0.20.2: la siguiente canción vuelve a empezar con el lote normal
 
 
 def test_whisper_other_errors_are_not_retried():
@@ -517,7 +518,7 @@ def test_emitter_goes_one_by_one_when_gpu_is_full(monkeypatch):
         lp, _ = e(audio)
     finally:
         torch.Tensor.to = orig_to
-    assert np.allclose(ref, lp, atol=1e-5) and e.batch_size == 1
+    assert np.allclose(ref, lp, atol=1e-5) and e.batch_size == 4
 
 
 def test_limit_process_caps_pytorch(monkeypatch):
@@ -568,3 +569,25 @@ def test_job_retried_once_after_out_of_memory(libdir, monkeypatch):
     finally:
         q.shutdown()
         L.close()
+
+
+def test_wrapped_out_of_memory_is_recognised():
+    """0.20.2: Demucs envuelve el error de memoria en un RuntimeError en español; el reintento
+    de la cola tiene que reconocerlo igual."""
+    from karaoke_app import gpu_memory
+
+    try:
+        try:
+            raise _OOM()
+        except RuntimeError:
+            raise RuntimeError("La GPU se quedó sin memoria. Cierra otros programas o usa el modelo rápido.")
+    except RuntimeError as exc:
+        wrapped = exc
+    assert gpu_memory.is_oom(wrapped)
+    try:
+        try:
+            raise ValueError("otra cosa")
+        except ValueError:
+            raise RuntimeError("La GPU se quedó sin memoria")
+    except RuntimeError as exc:
+        assert not gpu_memory.is_oom(exc)

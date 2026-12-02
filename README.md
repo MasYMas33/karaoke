@@ -225,6 +225,10 @@ Un solo menú a la izquierda con cuatro sitios, y cada cosa en un único lugar:
 - Medido en la RTX 5060 de 8 GB: el repaso de la letra con Whisper large-v3 llenaba la GPU y Windows lo pasaba a la RAM; una letra tardaba más de 20 min. Ahora PyTorch tiene un límite (88 % de la GPU): si algo no cabe, se sueltan los modelos de separar y Whisper trabaja con menos trozos a la vez. Esa letra baja a 2 min; 3 canciones completas en 10,6 min sin tocar la RAM.
 - La cola se guarda de una en una (en Windows dos guardados a la vez daban «WinError 32»).
 
+### Reintento sin memoria que funciona también al separar (0.20.2)
+- Si Demucs se queda sin memoria en la GPU, ahora sí se sueltan los modelos y se repite la separación (antes la canción quedaba con error).
+- Tras un fallo de memoria, la siguiente canción vuelve a usar el tamaño de lote normal en Whisper y en el alineado (antes se quedaba lento toda la sesión).
+
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
 
