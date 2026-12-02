@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import traceback
 
 from PySide6.QtCore import QObject, Signal
 
-from . import config
+from . import config, error_reports
 from . import library as lib
 from .config import Settings
 from .separation import Cancelled, separate
@@ -19,7 +20,7 @@ SEPARATE = "separar"
 LYRICS = "letra"        # buscar letra si falta + sincronizar palabra a palabra
 TRANSCRIBE = "transcribir"  # ignorar la letra que haya y transcribir la voz con Whisper
 
-ENGINE_MISSING = "Falta el motor de IA. Descárgalo en Ajustes > Descargar motor de IA."
+ENGINE_MISSING = "Falta el motor de IA. Descárgalo en Ajustes > Separación de pistas."
 
 
 class JobQueue(QObject):
@@ -28,6 +29,7 @@ class JobQueue(QObject):
     queue_changed = Signal()
     failed = Signal(int, str, str)  # song_id, tipo, mensaje
     status_changed = Signal(int)
+    slow_notice = Signal(int, str)  # song_id, aviso: la letra va por el camino lento (más preciso)
 
     MIN_MATCH = 0.25  # por debajo, la letra encontrada no es la que se canta
 
@@ -41,8 +43,18 @@ class JobQueue(QObject):
         self._cond = threading.Condition()
         self._stopping = False
         self._current: tuple[str, int] | None = None
-        self._lyrics_after: set[int] = set()  # "Analizar": letra al terminar de separar aunque no sea automática
+        self._lyrics_after: set[int] = set()
+        # Estimación del tiempo: segundos de trabajo por segundo de canción, aprendidos de lo ya hecho
+        self._job_started = 0.0
+        self._current_frac = 0.0
+        self._current_est = 0.0
+        self._batch_done = 0.0  # trabajo (estimado) terminado desde que la cola dejó de estar vacía  # "Analizar": letra al terminar de separar aunque no sea automática
         self._cancel = threading.Event()
+        # Trabajo de CPU que no necesita la GPU (medir el volumen, calcular la guía de tono):
+        # se hace en otro hilo mientras la GPU sigue con el siguiente trabajo de la cola.
+        from concurrent.futures import ThreadPoolExecutor
+
+        self._post = ThreadPoolExecutor(max_workers=1, thread_name_prefix="karaoke-post")
         self._thread = threading.Thread(target=self._run, name="karaoke-jobs", daemon=True)
         self._thread.start()
 
@@ -55,7 +67,9 @@ class JobQueue(QObject):
         return self._current
 
     def is_busy(self, song_id: int, kind: str | None = None) -> bool:
-        jobs = set(self._pending) | ({self._current} if self._current else set())
+        # 0.17.2: copia con el candado (el hilo de la cola cambia `_pending` a la vez)
+        with self._cond:
+            jobs = set(self._pending) | ({self._current} if self._current else set())
         return any(sid == song_id and (kind is None or k == kind) for k, sid in jobs)
 
     def _enqueue(self, kind: str, song_id: int, front: bool = False) -> bool:
@@ -155,9 +169,9 @@ class JobQueue(QObject):
             self.move_song(song_id, songs.index(song_id) + delta)
 
     def cancel(self, song_id: int) -> None:
-        if self._current and self._current[1] == song_id:
-            self._cancel.set()
         with self._cond:
+            if self._current and self._current[1] == song_id:
+                self._cancel.set()
             self._lyrics_after.discard(song_id)
             removed = [j for j in self._order if j[1] == song_id]
             for job in removed:
@@ -229,7 +243,15 @@ class JobQueue(QObject):
         self._lyrics_after &= songs
         return len(songs)
 
+    def wait_background(self, timeout: float | None = None) -> None:
+        """Espera a que termine el trabajo de CPU pendiente (para pruebas y al cerrar)."""
+        import concurrent.futures
+
+        fut = self._post.submit(lambda: None)
+        concurrent.futures.wait([fut], timeout=timeout)
+
     def shutdown(self) -> None:
+        self._post.shutdown(wait=False, cancel_futures=True)
         self._cancel.set()
         with self._cond:
             self._stopping = True
@@ -246,6 +268,9 @@ class JobQueue(QObject):
                 job = self._order.pop(0)
                 self._current = job  # antes de quitarlo de pendientes: nunca parece "libre" a medias
                 self._pending.discard(job)
+                # 0.17.2: se limpia aquí, con el candado; antes un «Cancelar» pulsado justo al
+                # empezar el trabajo se perdía
+                self._cancel.clear()
             self._changed()
             kind, song_id = job
             song = self.library.get(song_id)
@@ -253,12 +278,18 @@ class JobQueue(QObject):
                 self._current = None
                 self._save()
                 continue
-            self._cancel.clear()
+            self._job_started = time.monotonic()
+            self._current_frac = 0.0
+            self._current_est = self.estimate_job(kind, song)
             try:
                 if kind == SEPARATE:
                     self._separate(song)
                 else:
                     self._lyrics(song, force_transcribe=(kind == TRANSCRIBE))
+                try:
+                    self._learn(kind, song, time.monotonic() - self._job_started)
+                except Exception:  # noqa: BLE001 - el trabajo ya está hecho
+                    traceback.print_exc()
                 self.finished.emit(song_id, kind)
             except Exception as exc:  # noqa: BLE001 - cualquier fallo se muestra en la interfaz
                 if self._is_cancel(exc):
@@ -266,15 +297,97 @@ class JobQueue(QObject):
                 else:
                     msg = ENGINE_MISSING if isinstance(exc, ImportError) else str(exc)
                     traceback.print_exc()
+                    if not isinstance(exc, ImportError):  # sin motor de IA no es un fallo de la app
+                        error_reports.capture_job_error(exc, kind)
                     if kind == SEPARATE:
                         self.library.set_status(song_id, lib.ERROR, msg)
                     else:
                         self.library.set_lyrics_status(song_id, lib.LYR_ERROR, msg)
                     self.failed.emit(song_id, kind, msg)
             finally:
+                self._batch_done += self._current_est
                 self._current = None
+                self._current_frac = 0.0
+                if not self._order:
+                    self._batch_done = 0.0  # cola terminada: la próxima empieza de cero
                 self._save()
                 self.status_changed.emit(song_id)
+
+    # ---- tiempo estimado ----------------------------------------------------
+    def _report(self, song_id: int, kind: str, frac: float, msg: str) -> None:
+        self._current_frac = max(0.0, min(1.0, frac))
+        self.progress.emit(song_id, kind, frac, msg)
+
+    def _rate(self, kind: str) -> float:
+        return self.settings.rate_separate if kind == SEPARATE else self.settings.rate_lyrics
+
+    def estimate_job(self, kind: str, song: lib.Song | None) -> float:
+        """Segundos que se espera que tarde un trabajo (proporcional a lo que dura la canción)."""
+        duration = max(30.0, song.duration if song else 240.0)
+        return 5.0 + self._rate(kind) * duration
+
+    def _learn(self, kind: str, song: lib.Song, elapsed: float) -> None:
+        """Ajusta la velocidad con lo que de verdad ha tardado (media móvil, sin saltos bruscos)."""
+        duration = max(30.0, song.duration)
+        measured = max(0.0, elapsed - 5.0) / duration
+        if measured <= 0:
+            return
+        old = self._rate(kind)
+        # La primera vez que se descarga un modelo tarda mucho más: no dejar que lo estropee todo
+        measured = min(measured, old * 4)
+        new = round(0.6 * old + 0.4 * measured, 4)
+        if kind == SEPARATE:
+            self.settings.rate_separate = new
+        else:
+            self.settings.rate_lyrics = new
+        try:
+            self.settings.save()
+        except Exception:  # noqa: BLE001 - 0.17.2: un fallo al guardar no puede marcar el trabajo como fallido
+            pass
+
+    def remaining_seconds(self) -> float:
+        """Tiempo que falta para vaciar la cola (trabajo en curso + pendientes + letras que vendrán)."""
+        total = 0.0
+        current = self._current
+        if current is not None:
+            elapsed = time.monotonic() - self._job_started
+            est = self._current_est
+            frac = self._current_frac
+            if frac > 0.1:  # con algo de avance, fiarse más de lo que está tardando de verdad
+                est = 0.5 * est + 0.5 * (elapsed / frac)
+                total += est * (1 - frac)
+            else:
+                total += max(est - elapsed, est * 0.1)
+        jobs = self.pending_jobs()
+        queued_lyrics = {sid for k, sid in jobs if k in (LYRICS, TRANSCRIBE)}
+        songs = self._songs_for({sid for _k, sid in jobs})
+        for kind, sid in jobs:
+            song = songs.get(sid)
+            total += self.estimate_job(kind, song)
+            if kind == SEPARATE and sid not in queued_lyrics and self.lyrics_follows(sid):
+                total += self.estimate_job(LYRICS, song)
+        if current and current[0] == SEPARATE and current[1] not in queued_lyrics \
+                and self.lyrics_follows(current[1]):
+            total += self.estimate_job(LYRICS, self.library.get(current[1]))
+        return total
+
+    def _songs_for(self, ids: set[int]) -> dict:
+        """Canciones de la cola (se recuerdan: la cuenta atrás se pide varias veces por segundo
+        y antes hacía una consulta a la base de datos por cada trabajo pendiente)."""
+        cache = self.__dict__.setdefault("_song_cache", {})
+        for sid in ids - cache.keys():
+            cache[sid] = self.library.get(sid)
+        for sid in list(cache.keys() - ids):
+            del cache[sid]
+        return cache
+
+    def overall_progress(self) -> float | None:
+        """Avance de toda la cola (0..1), o None si no hay nada que hacer."""
+        if self._current is None and not self._order:
+            return None
+        done = self._batch_done + (self._current_est * self._current_frac if self._current else 0.0)
+        left = self.remaining_seconds()
+        return done / (done + left) if done + left > 0 else 0.0
 
     @staticmethod
     def _is_cancel(exc: Exception) -> bool:
@@ -290,16 +403,24 @@ class JobQueue(QObject):
         mode = self.settings.separation_mode
         model = self.settings.demucs_model
         label = model if mode == "demucs" else f"RoFormer {mode} + {model}"
+        kept: dict = {}
         separate(
             song.original_path,
             song.stems_dir,
             mode=mode,
             model_name=model,
             device_pref=self.settings.device,
-            progress=lambda f, m: self.progress.emit(song_id, SEPARATE, f, m),
+            progress=lambda f, m: self._report(song_id, SEPARATE, f, m),
             cancel_event=self._cancel,
+            keep=kept,
+            fmt=self.settings.stem_format,
         )
         self.library.update(song_id, status=lib.SEPARATED, model=label, error="")
+        self._prime_vocals(song, kept)
+        try:
+            self._post.submit(self._after_separation, song, kept)
+        except RuntimeError:  # cerrando la app: se hace aquí mismo
+            self._after_separation(song, kept)
         wanted = song_id in self._lyrics_after
         self._lyrics_after.discard(song_id)
         redo = (lib.LYR_NONE, lib.LYR_TEXT) + ((lib.LYR_MISSING, lib.LYR_ERROR) if wanted else ())
@@ -307,12 +428,49 @@ class JobQueue(QObject):
             # Justo a continuación: cada canción queda lista (pistas + letra) antes de pasar a la siguiente
             self.enqueue_lyrics(song_id, front=True)
 
+    @staticmethod
+    def _prime_vocals(song: lib.Song, kept: dict) -> None:
+        """Deja preparada en memoria la voz a 16 kHz para la letra (evita releer la pista)."""
+        if "vocals" not in kept:
+            return
+        try:
+            from . import alignment
+
+            alignment.prime_vocals_16k(song.vocals_path, kept["vocals"], kept["sr"])
+        except Exception:  # noqa: BLE001 - si falla, la letra la leerá del disco
+            pass
+
+    def _after_separation(self, song: lib.Song, kept: dict) -> None:
+        """En segundo plano: volumen de la canción y guía de tono, para que al cantarla ya estén."""
+        self._measure_loudness(song)
+        if "vocals" in kept:
+            try:
+                from . import pitch
+
+                pitch.save_contour(song.vocals_path, kept["vocals"], kept["sr"])
+            except Exception:  # noqa: BLE001 - se calculará al abrir el karaoke
+                pass
+        kept.clear()
+
+    def _measure_loudness(self, song: lib.Song) -> None:
+        """Mide el volumen de la canción para igualarlo al reproducir (no es grave si falla)."""
+        from . import loudness
+
+        try:
+            fresh = self.library.get(song.id) or song
+            self.library.update(song.id, loudness=round(loudness.measure_song(fresh), 2))
+        except Exception:
+            pass
+
     def _lyrics(self, song: lib.Song, force_transcribe: bool = False) -> None:
         """Conseguir la letra con los menos errores posibles y sincronizarla.
 
         Orden: la que ya tiene la canción > la del propio archivo (.lrc al lado o etiquetas) >
-        varias candidatas de internet. Si hay pista de voz, todas se comparan con lo que se canta
-        (Whisper) y se queda la que más se parece; si ninguna cuadra, se usa la transcripción.
+        varias candidatas de internet. Desde la 0.17, si hay pista de voz, el modelo de alineado
+        coloca cada candidata sobre la voz y se queda la que mejor encaja (rápido, sin Whisper).
+        Whisper solo se usa si ninguna encaja lo suficiente o no hay letra en ningún sitio.
+        0.17.1: si la rápida encaja pero con dudas (menos de AUDIO_MATCH_SURE), se repasa con
+        Whisper avisando de que tardará más, y se queda la que mejor encaje de las dos.
         """
         from . import alignment, lyrics_local, lyrics_search, lyrics_verify
         from .lyrics import detect_language, from_text, parse_lrc
@@ -320,7 +478,7 @@ class JobQueue(QObject):
         song_id = song.id
         self.library.set_lyrics_status(song_id, lib.LYR_WORKING)
         self.status_changed.emit(song_id)
-        emit = lambda f, m: self.progress.emit(song_id, LYRICS, f, m)  # noqa: E731
+        emit = lambda f, m: self._report(song_id, LYRICS, f, m)  # noqa: E731
         span = lambda a, b: (lambda f, m: emit(a + (b - a) * f, m))  # noqa: E731
 
         st = self.settings
@@ -328,6 +486,8 @@ class JobQueue(QObject):
         verify = stems and st.verify_lyrics
         language = song.language
         transcript = None
+        align_mode = getattr(st, "align_mode", "auto")
+        backing = song.stem_path("backing") if stems else None
 
         def heard():
             nonlocal transcript
@@ -337,19 +497,69 @@ class JobQueue(QObject):
                     progress=span(0.05, 0.45), cancel_event=self._cancel)
             return transcript
 
+        def save(result, match):
+            result.match = match
+            self.library.save_lyrics(song_id, result)
+
+        fast = None  # (letra ya sincronizada por el camino rápido, cuánto encaja) si quedó dudosa
+
+        def go_slow(match: float, frac: float) -> None:
+            secs = alignment.slow_pass_seconds(song.duration, st.whisper_model)
+            why = ("La letra no encaja del todo con la voz" if match >= alignment.AUDIO_MATCH_MIN
+                   else "Ninguna letra encaja bien con la voz")
+            msg = f"{why}: repasándola con Whisper, más preciso (tardará unos {secs} s más)…"
+            print(f"Letra: encaja un {match:.0%}; {msg}")
+            emit(frac, msg)
+            self.slow_notice.emit(song_id, msg)
+
+        def keep_fast_if_better(match_slow: float) -> bool:
+            if fast is not None and fast[1] >= alignment.AUDIO_MATCH_MIN and fast[1] >= match_slow:
+                print(f"Letra: el repaso con Whisper no mejora ({match_slow:.0%} frente a {fast[1]:.0%}); "
+                      "se queda la rápida")
+                save(fast[0], fast[1])
+                return True
+            return False
+
         lyr = None if force_transcribe else song.load_lyrics()
         if lyr is not None and not lyr.words:
             lyr = None
         if lyr is None and not force_transcribe:
-            lyr = self._find_lyrics(song, verify, heard, emit, lyrics_local, lyrics_search,
-                                    lyrics_verify, parse_lrc, from_text)
+            cands, bonus = self._lyrics_candidates(song, verify, emit, lyrics_local, lyrics_search,
+                                                   parse_lrc, from_text)
+            if cands and verify:
+                choice = alignment.choose_and_sync(
+                    cands, song.vocals_path, language, st.device, bonus, progress=emit,
+                    cancel_event=self._cancel, align_mode=align_mode, backing_path=backing)
+                if choice.lyrics is not None:
+                    print(f"Letra: {len(cands)} candidata(s); la mejor encaja un {choice.match:.0%} "
+                          f"con la voz ({', '.join(f'{m:.0%}' for m in choice.matches)})")
+                    if choice.match >= alignment.AUDIO_MATCH_SURE:
+                        save(choice.lyrics, choice.match)
+                        return
+                    fast = (choice.lyrics, choice.match)
+                    go_slow(choice.match, 0.05)
+            lyr = self._pick_lyrics(song, cands, bonus, verify, heard, lyrics_verify)
             if lyr is not None:
                 lyr.language = language or lyr.language or detect_language(lyr.text)
                 self.library.save_lyrics(song_id, lyr)
                 self.library.set_lyrics_status(song_id, lib.LYR_WORKING)
                 self.status_changed.emit(song_id)
         elif lyr is not None and verify and not lyr.has_line_times():
-            # Letra pegada a mano: se comprueba y se usa la voz para saber dónde va cada línea
+            # Letra pegada a mano. 0.17: primero se coloca directamente sobre la voz; solo si
+            # encaja poco se usa Whisper para saber más o menos dónde va cada línea.
+            import copy
+
+            direct = copy.deepcopy(lyr)
+            stats: dict = {}
+            result = alignment.synchronize(
+                song.vocals_path, direct, language=language or lyr.language, device_pref=st.device,
+                progress=span(0.0, 0.45), cancel_event=self._cancel, whisper_model=st.whisper_model,
+                align_mode=align_mode, backing_path=backing, stats=stats)
+            if stats.get("match", 0.0) >= alignment.AUDIO_MATCH_SURE:
+                save(result, stats["match"])
+                return
+            fast = (result, stats.get("match", 0.0))
+            go_slow(fast[1], 0.05)
             m = lyrics_verify.compare(lyr, heard())
             lyr.match = m.similarity
             lyrics_verify.place_lines(lyr, transcript, m)
@@ -363,10 +573,13 @@ class JobQueue(QObject):
         if lyr is None and transcript is not None and transcript.words and (st.auto_transcribe or force_transcribe):
             lyr = transcript
         if lyr is None and not (st.auto_transcribe or force_transcribe):
+            if keep_fast_if_better(0.0):
+                return
             self.library.set_lyrics_status(song_id, lib.LYR_MISSING, "No se encontró la letra")
             return
 
         # Alinear palabra a palabra (transcribiendo antes si sigue sin letra)
+        stats = {}
         result = alignment.synchronize(
             song.vocals_path,
             lyr,
@@ -375,14 +588,17 @@ class JobQueue(QObject):
             progress=span(0.45, 1.0) if transcript is not None else emit,
             cancel_event=self._cancel,
             whisper_model=st.whisper_model,
+            align_mode=align_mode,
+            backing_path=backing,
+            stats=stats,
         )
-        if lyr is not None:
-            result.match = lyr.match
+        if keep_fast_if_better(stats.get("match", 0.0)):
+            return
+        result.match = lyr.match if lyr is not None else None
         self.library.save_lyrics(song_id, result)
 
-    def _find_lyrics(self, song, verify, heard, emit, lyrics_local, lyrics_search, lyrics_verify,
-                     parse_lrc, from_text):
-        """Busca candidatas (archivo y luego internet) y elige la que cuadra con lo que se canta."""
+    def _lyrics_candidates(self, song, verify, emit, lyrics_local, lyrics_search, parse_lrc, from_text):
+        """Letras posibles: la del propio archivo (con ventaja si empatan) y las de internet."""
         from pathlib import Path
 
         cands: list = []
@@ -407,6 +623,12 @@ class JobQueue(QObject):
                 if c.words:
                     cands.append(c)
                     bonus.append(0.0)
+        self._local_lyrics = local
+        return cands, bonus
+
+    def _pick_lyrics(self, song, cands, bonus, verify, heard, lyrics_verify):
+        """Elige la candidata comparándola con lo que oye Whisper (como antes de la 0.17)."""
+        local = getattr(self, "_local_lyrics", None)
         if not cands:
             if verify and self.settings.auto_transcribe:
                 heard()  # se usará la transcripción
@@ -425,4 +647,11 @@ class JobQueue(QObject):
         chosen.match = m.similarity
         if not chosen.has_line_times():
             lyrics_verify.place_lines(chosen, tr, m)
+        else:
+            # LRC de otra edición de la canción: todas las líneas desplazadas lo mismo (el
+            # alineado guiado de la 0.17 también lo detecta, pero ya que Whisper ha escuchado…)
+            offset = lyrics_verify.line_offset(chosen, tr, m)
+            if offset:
+                print(f"Letra: los tiempos del LRC van {offset:+.2f} s desplazados; se corrigen")
+                lyrics_verify.shift_lines(chosen, offset)
         return chosen

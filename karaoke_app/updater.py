@@ -125,6 +125,10 @@ class _Downloader(QObject):
                     out.write(chunk)
                     got += len(chunk)
                     self.progress.emit(got, total)
+            if total and got != total:  # 0.17.2: no ejecutar un instalador a medias
+                dest.unlink(missing_ok=True)
+                self.failed.emit(f"La descarga se cortó ({got} de {total} bytes). Vuelve a intentarlo.")
+                return
             self.done.emit(str(dest))
         except Exception as exc:
             self.failed.emit(str(exc))

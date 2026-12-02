@@ -66,8 +66,15 @@ def read_metadata(path: Path) -> Metadata:
     return Metadata(title=title, artist=artist, album=album, duration=duration)
 
 
-def load_audio(path: Path) -> tuple[np.ndarray, int]:
-    """Devuelve (audio float32 con forma [muestras, canales], frecuencia)."""
+def load_audio(path: Path, track: str = "vocals") -> tuple[np.ndarray, int]:
+    """Devuelve (audio float32 con forma [muestras, canales], frecuencia).
+
+    De un .stem.mp4 se lee la pista `track` (la voz si no se dice otra).
+    """
+    from . import stemfile
+
+    if stemfile.is_stem_file(path):
+        return stemfile.read_track(Path(path), track)
     data, sr = sf.read(str(path), dtype="float32", always_2d=True)
     return data, sr
 

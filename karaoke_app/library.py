@@ -81,6 +81,12 @@ MIGRATIONS = {
     "lyrics_status": "TEXT NOT NULL DEFAULT ''",
     "lyrics_source": "TEXT NOT NULL DEFAULT ''",
     "lyrics_error": "TEXT NOT NULL DEFAULT ''",
+    # fase 5: vídeo propio de la canción y tono/velocidad guardados para ella
+    "video_offset": "REAL NOT NULL DEFAULT 0",
+    "key_shift": "INTEGER NOT NULL DEFAULT 0",
+    "tempo": "REAL NOT NULL DEFAULT 1",
+    # 0.10: sonoridad integrada (LUFS) para igualar el volumen; 0 = aún sin medir
+    "loudness": "REAL NOT NULL DEFAULT 0",
 }
 
 
@@ -107,6 +113,10 @@ class Song:
     lyrics_status: str = ""
     lyrics_source: str = ""
     lyrics_error: str = ""
+    video_offset: float = 0.0   # segundos que se adelanta (+) o retrasa (−) el vídeo
+    key_shift: int = 0          # semitonos guardados para esta canción
+    tempo: float = 1.0          # velocidad guardada para esta canción
+    loudness: float = 0.0       # LUFS de la canción (0 = sin medir)
 
     @property
     def folder_path(self) -> Path:
@@ -135,14 +145,46 @@ class Song:
 
         return Lyrics.load(self.folder_path) if self.folder else None
 
+    @property
+    def video_path(self) -> Path | None:
+        """Vídeo propio de la canción (elegido a mano o encontrado junto al audio)."""
+        if self.video_file:
+            p = Path(self.video_file)
+            p = p if p.is_absolute() else self.folder_path / p
+            return p if p.exists() else None
+        return None
+
+    @property
+    def stem_file(self) -> Path:
+        """El .stem.mp4 con todas las pistas (canciones separadas desde la 0.16)."""
+        from . import stemfile
+
+        return self.stems_dir / stemfile.FILE_NAME
+
+    def uses_stem_file(self) -> bool:
+        return bool(self.folder) and self.stem_file.exists()
+
     def stem_path(self, name: str) -> Path:
+        """Archivo donde está la pista: el .stem.mp4 (todas juntas) o su FLAC de antes."""
+        if self.uses_stem_file():
+            return self.stem_file
         return self.stems_dir / f"{name}.flac"
 
     def has_stems(self) -> bool:
-        return all(self.stem_path(n).exists() for n in config.REQUIRED_STEMS)
+        if self.uses_stem_file():
+            return True
+        return all((self.stems_dir / f"{n}.flac").exists() for n in config.REQUIRED_STEMS)
 
     def available_stems(self) -> list[str]:
-        return [n for n in config.STEM_NAMES if self.stem_path(n).exists()]
+        if self.uses_stem_file():
+            from . import stemfile
+
+            try:
+                inside = stemfile.track_names(self.stem_file)
+            except Exception:  # noqa: BLE001 - archivo dañado: como si no estuviera separada
+                return []
+            return [n for n in config.STEM_NAMES if n in inside]
+        return [n for n in config.STEM_NAMES if (self.stems_dir / f"{n}.flac").exists()]
 
     @property
     def display_name(self) -> str:
@@ -178,6 +220,19 @@ def quick_hash(path: Path) -> str:
     return "q:" + h.hexdigest()
 
 
+def find_side_video(source: Path) -> Path | None:
+    """Vídeo con el mismo nombre que el audio en su misma carpeta (p. ej. Canción.mp3 y Canción.mp4)."""
+    source = Path(source)
+    try:
+        for ext in sorted(config.VIDEO_EXTENSIONS):
+            for cand in (source.with_suffix(ext), source.with_suffix(ext.upper())):
+                if cand.is_file():
+                    return cand.resolve()
+    except OSError:
+        pass
+    return None
+
+
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -206,6 +261,10 @@ class Library:
         self._conn.commit()
 
     # ---- consultas -------------------------------------------------------
+    def count(self) -> int:
+        with self._lock:
+            return self._conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0]
+
     def all_songs(self, search: str = "") -> list[Song]:
         sql = "SELECT * FROM songs"
         args: tuple = ()
@@ -266,6 +325,7 @@ class Library:
             return existing
 
         meta = read_metadata(source)
+        video = find_side_video(source)
         now = _now()
         with self._lock:
             cur = self._conn.execute(
@@ -287,7 +347,8 @@ class Library:
                 self._conn.commit()
                 raise
             self._conn.execute(
-                "UPDATE songs SET folder=?, original_file=? WHERE id=?", (folder, original, song_id)
+                "UPDATE songs SET folder=?, original_file=?, video_file=? WHERE id=?",
+                (folder, original, str(video) if video else "", song_id),
             )
             self._conn.commit()
         return self.get(song_id)

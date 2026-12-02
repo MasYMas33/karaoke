@@ -48,9 +48,22 @@ Copy-Item (Join-Path $PSScriptRoot "karaoke.ico") $Dist
 Copy-Item (Join-Path $Root "README.md") $Dist
 Set-Content -Path (Join-Path $Dist "instalado.txt") -Value "Instalado con el instalador de Karaoke IA"
 
+# 5b. cloudflared (0.19): conexión gratuita por internet para el modo fiesta sin wifi.
+#     Solo se mete si lleva la firma digital válida de Cloudflare.
+$Tools = Join-Path $Dist "herramientas"
+New-Item -ItemType Directory -Force -Path $Tools | Out-Null
+$cf = Join-Path $Tools "cloudflared.exe"
+Invoke-WebRequest "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $cf
+$sig = Get-AuthenticodeSignature -LiteralPath $cf
+if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "Cloudflare") {
+    throw "cloudflared.exe no lleva una firma válida de Cloudflare ($($sig.Status))"
+}
+& $cf --version
+if ($LASTEXITCODE -ne 0) { throw "cloudflared.exe no arranca" }
+
 # 6. Comprobación: la app importa sin errores (sin PyTorch todavía)
 Push-Location $Dist
-& $py -c "import importlib.util as u, karaoke_app.app, karaoke_app.separation, karaoke_app.engine_setup, karaoke_app.alignment, karaoke_app.lyrics_search, transformers; assert u.find_spec('julius') and u.find_spec('demucs.apply'); print('Importaciones OK')"
+& $py -c "import importlib.util as u, karaoke_app.app, karaoke_app.separation, karaoke_app.engine_setup, karaoke_app.alignment, karaoke_app.lyrics_search, karaoke_app.transform, karaoke_app.video, karaoke_app.party, karaoke_app.tunnel, karaoke_app.bgm, karaoke_app.ui.party_panel, karaoke_app.profiles, karaoke_app.ui.profiles_dialog, karaoke_app.ui.lyrics_style_dialog, segno, transformers, pedalboard, av, sentry_sdk, karaoke_app.error_reports; assert __import__('pathlib').Path(karaoke_app.party.PAGE_FILE).exists(); assert karaoke_app.tunnel.bundled_path().is_file(); assert u.find_spec('julius') and u.find_spec('demucs.apply'); print('Importaciones OK')"
 $code = $LASTEXITCODE
 Pop-Location
 if ($code -ne 0) { throw "La app no importa correctamente" }

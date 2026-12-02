@@ -2,3 +2,5 @@ demucs>=4.1.0
 julius
 audio-separator>=0.48
 rotary-embedding-torch>=0.6.1,<0.7
+# 0.11: los números de la letra se leen en palabras al sincronizar (sin docopt, que solo usa su línea de órdenes y no trae wheel)
+num2words>=0.5.13

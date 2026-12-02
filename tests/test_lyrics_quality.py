@@ -105,7 +105,7 @@ def _song_with_stems(library, tmp_path, name="c.flac"):
 
 
 def _fake_sync(calls):
-    def sync(vocals, lyr, language="", device_pref="auto", progress=None, cancel_event=None, whisper_model=""):
+    def sync(vocals, lyr, language="", device_pref="auto", progress=None, cancel_event=None, whisper_model="", **_k):
         calls["lyrics"], calls["model"] = lyr, whisper_model
         alignment.even_spread(lyr, 30.0)
         return lyr
@@ -129,6 +129,8 @@ def test_job_picks_the_candidate_that_matches_the_voice(libdir, monkeypatch, tmp
                                                        (20, 23, "te quiero mi amor"), (24, 27, "baila conmigo hoy")]]))
     calls = {}
     monkeypatch.setattr(alignment, "synchronize", _fake_sync(calls))
+    # 0.17: aquí se prueba la comprobación con Whisper (cuando ninguna letra encaja con la voz)
+    monkeypatch.setattr(alignment, "choose_and_sync", lambda *a, **k: alignment.Choice(-1, None, 0.0, []))
     settings = config.Settings(whisper_model="large-v3")
     q = jobs_mod.JobQueue(library, settings)
     q.enqueue_lyrics(song.id)
@@ -163,6 +165,8 @@ def test_job_uses_lyrics_from_the_file_first(libdir, monkeypatch, tmp_path):
     monkeypatch.setattr(alignment, "transcribe_vocals", lambda *a, **k: SUNG)
     calls = {}
     monkeypatch.setattr(alignment, "synchronize", _fake_sync(calls))
+    # 0.17: aquí se prueba la comprobación con Whisper (cuando ninguna letra encaja con la voz)
+    monkeypatch.setattr(alignment, "choose_and_sync", lambda *a, **k: alignment.Choice(-1, None, 0.0, []))
     q = jobs_mod.JobQueue(library, config.Settings())
     q.enqueue_lyrics(song.id)
     _wait(q, song.id)

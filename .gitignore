@@ -4,3 +4,5 @@ biblioteca/
 *.pyc
 build/
 modelos/
+herramientas/_medir_letra/
+herramientas/medicion-letra.txt
