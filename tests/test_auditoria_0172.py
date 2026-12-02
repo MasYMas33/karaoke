@@ -107,7 +107,7 @@ def test_truncated_model_download_is_not_marked_complete(libdir):
 def test_engine_install_pins_torch_range():
     from karaoke_app.engine_setup import TORCH_SPEC, pip_args
 
-    assert TORCH_SPEC in pip_args() and "<" in TORCH_SPEC
+    assert TORCH_SPEC in pip_args() and ("<" in TORCH_SPEC or "==" in TORCH_SPEC)
     assert "torch" not in pip_args()
 
 

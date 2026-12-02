@@ -28,8 +28,9 @@ TORCH_INDEX_URL = "https://download.pytorch.org/whl/cu128"
 APPROX_SIZE = "unos 3 GB"
 # 0.17.2: versión acotada. Sin límite, cada instalación nueva bajaba el PyTorch más reciente,
 # que puede no funcionar con la versión de Demucs / audio-separator que lleva la app.
-# 2.11 es la que funciona en el PC de pruebas (RTX 5060, CUDA 12.8).
-TORCH_SPEC = "torch>=2.8,<2.12"
+# 2.11 es la que funciona en el PC de pruebas (RTX 5060, CUDA 12.8). Ahora con versión exacta
+# (la que tiene instalada el portátil de pruebas, 2.11.0+cu128), como el resto del instalador.
+TORCH_SPEC = "torch==2.11.0"
 
 _PROGRESS_RE = re.compile(r"^Progress (\d+) of (\d+)")
 _DOWNLOADING_RE = re.compile(r"^\s*Downloading (\S+)")
