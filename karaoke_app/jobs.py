@@ -67,7 +67,9 @@ class JobQueue(QObject):
         return self._current
 
     def is_busy(self, song_id: int, kind: str | None = None) -> bool:
-        jobs = set(self._pending) | ({self._current} if self._current else set())
+        # 0.17.2: copia con el candado (el hilo de la cola cambia `_pending` a la vez)
+        with self._cond:
+            jobs = set(self._pending) | ({self._current} if self._current else set())
         return any(sid == song_id and (kind is None or k == kind) for k, sid in jobs)
 
     def _enqueue(self, kind: str, song_id: int, front: bool = False) -> bool:
@@ -167,9 +169,9 @@ class JobQueue(QObject):
             self.move_song(song_id, songs.index(song_id) + delta)
 
     def cancel(self, song_id: int) -> None:
-        if self._current and self._current[1] == song_id:
-            self._cancel.set()
         with self._cond:
+            if self._current and self._current[1] == song_id:
+                self._cancel.set()
             self._lyrics_after.discard(song_id)
             removed = [j for j in self._order if j[1] == song_id]
             for job in removed:
@@ -266,6 +268,9 @@ class JobQueue(QObject):
                 job = self._order.pop(0)
                 self._current = job  # antes de quitarlo de pendientes: nunca parece "libre" a medias
                 self._pending.discard(job)
+                # 0.17.2: se limpia aquí, con el candado; antes un «Cancelar» pulsado justo al
+                # empezar el trabajo se perdía
+                self._cancel.clear()
             self._changed()
             kind, song_id = job
             song = self.library.get(song_id)
@@ -273,7 +278,6 @@ class JobQueue(QObject):
                 self._current = None
                 self._save()
                 continue
-            self._cancel.clear()
             self._job_started = time.monotonic()
             self._current_frac = 0.0
             self._current_est = self.estimate_job(kind, song)
@@ -282,7 +286,10 @@ class JobQueue(QObject):
                     self._separate(song)
                 else:
                     self._lyrics(song, force_transcribe=(kind == TRANSCRIBE))
-                self._learn(kind, song, time.monotonic() - self._job_started)
+                try:
+                    self._learn(kind, song, time.monotonic() - self._job_started)
+                except Exception:  # noqa: BLE001 - el trabajo ya está hecho
+                    traceback.print_exc()
                 self.finished.emit(song_id, kind)
             except Exception as exc:  # noqa: BLE001 - cualquier fallo se muestra en la interfaz
                 if self._is_cancel(exc):
@@ -333,7 +340,7 @@ class JobQueue(QObject):
             self.settings.rate_lyrics = new
         try:
             self.settings.save()
-        except OSError:
+        except Exception:  # noqa: BLE001 - 0.17.2: un fallo al guardar no puede marcar el trabajo como fallido
             pass
 
     def remaining_seconds(self) -> float:
@@ -351,8 +358,9 @@ class JobQueue(QObject):
                 total += max(est - elapsed, est * 0.1)
         jobs = self.pending_jobs()
         queued_lyrics = {sid for k, sid in jobs if k in (LYRICS, TRANSCRIBE)}
+        songs = self._songs_for({sid for _k, sid in jobs})
         for kind, sid in jobs:
-            song = self.library.get(sid)
+            song = songs.get(sid)
             total += self.estimate_job(kind, song)
             if kind == SEPARATE and sid not in queued_lyrics and self.lyrics_follows(sid):
                 total += self.estimate_job(LYRICS, song)
@@ -360,6 +368,16 @@ class JobQueue(QObject):
                 and self.lyrics_follows(current[1]):
             total += self.estimate_job(LYRICS, self.library.get(current[1]))
         return total
+
+    def _songs_for(self, ids: set[int]) -> dict:
+        """Canciones de la cola (se recuerdan: la cuenta atrás se pide varias veces por segundo
+        y antes hacía una consulta a la base de datos por cada trabajo pendiente)."""
+        cache = self.__dict__.setdefault("_song_cache", {})
+        for sid in ids - cache.keys():
+            cache[sid] = self.library.get(sid)
+        for sid in list(cache.keys() - ids):
+            del cache[sid]
+        return cache
 
     def overall_progress(self) -> float | None:
         """Avance de toda la cola (0..1), o None si no hay nada que hacer."""

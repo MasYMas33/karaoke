@@ -580,6 +580,11 @@ def align_model_for(language: str, mode: str = "auto") -> str | None:
 
 _cache: dict[str, object] = {}
 _lock = threading.Lock()
+_uid_counter = __import__("itertools").count(1)
+
+
+def _new_uid() -> int:
+    return next(_uid_counter)
 
 
 class Wav2Vec2Emitter:
@@ -591,6 +596,10 @@ class Wav2Vec2Emitter:
         import torch
         from transformers import Wav2Vec2ForCTC
 
+        # 0.17.2: identificador único para la caché de probabilidades. Antes se usaba id(), que
+        # Python reutiliza al cambiar de modelo: la caché podía devolver lo calculado con OTRO
+        # modelo (otro idioma) y descolocar toda la letra.
+        self.uid = _new_uid()
         self.device = device
         dtype = torch.float16 if device == "cuda" else torch.float32
         self.model = Wav2Vec2ForCTC.from_pretrained(str(folder), dtype=dtype).to(device).eval()
@@ -1276,7 +1285,14 @@ _emission_lock = threading.Lock()
 
 def _emissions(emitter, audio: np.ndarray, key, progress=None, check_cancel=None):
     """Probabilidades por letra de la voz; se recuerdan para no repetirlas en la misma canción."""
-    full_key = (key, id(emitter)) if key is not None else None
+    ident = getattr(emitter, "uid", None)
+    if ident is None:  # emisores de prueba u otros: se les da uno
+        ident = _new_uid()
+        try:
+            emitter.uid = ident
+        except AttributeError:
+            ident = None
+    full_key = (key, ident) if key is not None and ident is not None else None
     with _emission_lock:
         hit = _emission_cache.get(full_key) if full_key is not None else None
     if hit is not None:

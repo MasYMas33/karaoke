@@ -1075,6 +1075,10 @@ class MainWindow(QMainWindow):
                 self.current_song = None
             if sid != self.jobs.current:
                 self.library.delete(sid)
+            else:
+                # 0.17.2: la canción se está procesando ahora: se borra en cuanto se pare
+                # (antes se quedaba en la biblioteca sin avisar)
+                self.__dict__.setdefault("_delete_after", set()).add(sid)
         self.turns.drop_songs(ids)
         self.profiles.drop_songs(ids)
         self.turns_panel.refresh()
@@ -1967,6 +1971,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(name + msg, 20000)
 
     def _on_status_changed(self, song_id: int) -> None:
+        pending_delete = self.__dict__.get("_delete_after", set())
+        if song_id in pending_delete and self.jobs.current != song_id:
+            pending_delete.discard(song_id)
+            self.jobs.cancel(song_id)  # por si al terminar dejó la letra en cola
+            self.library.delete(song_id)
         song = self.library.get(song_id)
         if song and song.status != lib.SEPARATING:
             self.progress_by_song.pop(song_id, None)

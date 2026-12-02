@@ -171,6 +171,16 @@ def setup_console_log() -> Path:
             sys.stdout = stream
         if sys.stderr is None:
             sys.stderr = stream
+    # 0.17.2: si la app se cierra de golpe (fallo dentro de CUDA, PortAudio o Qt) queda en el
+    # registro en qué hilo y en qué línea estaba, en vez de no dejar ningún rastro
+    try:
+        import faulthandler
+        from datetime import datetime
+
+        print(f"--- Karaoke IA abierta {datetime.now():%Y-%m-%d %H:%M:%S} ---", file=sys.stderr, flush=True)
+        faulthandler.enable(sys.stderr, all_threads=True)
+    except Exception:  # noqa: BLE001 - sin un archivo real (pruebas) no hace falta
+        pass
     return log_path
 
 
