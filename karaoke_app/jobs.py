@@ -282,6 +282,12 @@ class JobQueue(QObject):
             self._current_frac = 0.0
             self._current_est = self.estimate_job(kind, song)
             try:
+                try:
+                    from . import gpu_memory
+
+                    gpu_memory.make_room("separar" if kind == SEPARATE else "letra", self.settings.device)
+                except Exception:  # noqa: BLE001 - solo es una precaución
+                    traceback.print_exc()
                 if kind == SEPARATE:
                     self._separate(song)
                 else:
