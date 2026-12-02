@@ -32,7 +32,7 @@ class TurnsPanel(QWidget):
         layout.setContentsMargins(0, 4, 0, 0)
         layout.setSpacing(8)
 
-        title = QLabel("Turnos para cantar")
+        self.title = title = QLabel("Turnos para cantar")
         title.setObjectName("queueTitle")
         layout.addWidget(title)
         self.now = QLabel("")

@@ -1,19 +1,18 @@
-# Karaoke IA (versión 0.16.1 – fases 1 a 5, micro y sonido, modo fiesta, personalización, ajustes ordenados y pistas en .stem.mp4)
+# Karaoke IA (versión 0.20.0 – interfaz rediseñada)
 
 Karaoke para Windows que separa las pistas de tus canciones con IA en tu propia GPU.
 El plan completo está en [PLAN.md](PLAN.md).
 
 ![Ventana principal](docs/captura_interfaz.png)
 
-## La ventana
-Organizada como las apps de karaoke conocidas (KaraFun, Singa):
-- **Menú lateral** a la izquierda: la biblioteca en dos partes, **Por analizar** y **Analizadas** (pistas separadas y letra terminada, listas para cantar), con cuántas hay en cada una; **Canción** (letra y mezclador de la canción elegida), **Añadir música** (carpetas o archivos sueltos), el estado del motor de IA, **Ajustes** y **Buscar actualizaciones**.
-- **Biblioteca** en el centro: buscador, filtro (sin analizar, en cola, listas, con errores) y los botones **Añadir a la cola**, **Analizar primero**, **Analizar todo lo pendiente** y **Más acciones**. Los estados van en color: verde listo, rosa en cola o en marcha, rojo error.
-- **Marcar varias canciones** con las casillas (o **Marcar todas**; con Mayúsculas + clic marcas un tramo entero) y añadirlas de golpe con **Añadir N a la cola** o **Analizarlas primero**.
-- **Cola de análisis** a la derecha, con una **barra de progreso de toda la cola**, el **tiempo que falta** y la hora a la que terminará. La estimación sale de lo que duran las canciones y se ajusta sola con lo que tarda tu ordenador.
-- **Ficha de la canción** en el mismo panel derecho: con los botones **Cola** y **Canción** de arriba cambias entre la cola y la información de la canción elegida (duración, archivo y carpeta, pistas separadas, modelo, origen e idioma de la letra y cuánto coincide con la voz). Al elegir una canción ya analizada se abre su ficha sola; las demás muestran la cola.
-- **Reproductor** siempre abajo: canción que suena, reproducir/pausa (barra espaciadora), posición, **Voz guía** y acceso al **Mezclador**.
-- **Ajustes** en su propia ventana, con una sección para cada tema (ver «Ajustes ordenados (0.15)»).
+## La ventana (rediseñada en la 0.20)
+Un solo menú a la izquierda con cuatro sitios, y cada cosa en un único lugar:
+- **Biblioteca** (Ctrl+1): todas las canciones en una lista, con buscador y un filtro **Todas · Listas · Por preparar · Con error** (con cuántas hay en cada uno). **Añadir música** arriba a la derecha (carpetas o archivos sueltos). Al marcar canciones con las casillas aparece una barra con **Añadir a turnos**, **Preparar**, **Preparar primero** y **Más**. Doble clic abre la **página de la canción**.
+- **Página de la canción**: título y estado arriba con **Cantar ahora** y **Añadir a turnos**, y tres pestañas: **Letra**, **Mezcla, tono y velocidad** y **Vídeo y detalles**. «← Biblioteca» (o Alt+←) vuelve.
+- **Turnos** (Ctrl+2): la noche de karaoke. Quién canta ahora y quién va después (arrastrando se cambia el orden) y, a la derecha, **Pedir canciones desde el móvil** (con el QR), **Música entre turnos** y **Cantantes**.
+- **Preparación** (Ctrl+3): lo que la IA está separando y sincronizando, con el tiempo que falta, **Pausar/Seguir**, **Preparar todo lo pendiente** y las canciones **con error** para **Reintentar**. Mientras hay trabajo, un aviso al pie del menú dice qué canción va y cuánto falta.
+- **Ajustes** (Ctrl+,): ahora dentro de la misma ventana, con sus secciones.
+- **Barra de abajo**, siempre visible: qué suena, reproducir/pausa (barra espaciadora), saltar, posición, **Voz guía**, **Micro** (el botón lo enciende; la flecha ▴ abre el menú rápido con volumen y efecto) y **Pantalla karaoke**.
 
 ## Qué hace ya
 - Importa MP3 y FLAC (**Importar canciones…** en el menú lateral o arrastrando archivos o carpetas a la ventana).
@@ -215,6 +214,12 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 - **Una sola ventana**: abrir la app otra vez trae al frente la que ya está abierta.
 - **Más fluida**: un cambio de estado de una canción actualiza solo su fila de la tabla; el alineado de la letra pasa la voz a la GPU en grupos de 4 trozos.
 - **Instalador con versiones fijas** (`packaging/constraints.txt`): un instalador nuevo no puede traer otra versión de una librería sin cambiarla a mano.
+
+### Interfaz rediseñada (0.20)
+- Un solo menú (Biblioteca, Turnos, Preparación, Ajustes) en lugar de tres a la vez; desaparece el panel de la derecha y «Cola» ya no significa dos cosas.
+- La biblioteca es una sola lista con filtro, en vez de las páginas «Por analizar» y «Analizadas». «Analizar» pasa a llamarse **Preparar**.
+- El QR de los móviles, la música entre turnos y los cantantes están en **Turnos**, a la vista mientras se canta. Sus opciones finas siguen en Ajustes > Opciones de la fiesta.
+- Menú rápido del **Micro** en la barra de abajo. Se mantiene todo lo de accesibilidad de la 0.19.1 (foco visible, nombres para el lector de pantalla, contraste).
 
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.

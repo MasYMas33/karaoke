@@ -297,8 +297,8 @@ class QueuePanel(QWidget):
             self._now_frac = 0.0
             waiting = self.list.count()
             self.now.setText("Empezando…" if waiting else
-                             "No hay nada en cola.\nSelecciona canciones en la biblioteca y pulsa "
-                             "“Analizar selección”.")
+                             "No hay nada en cola.\nMarca canciones en la Biblioteca y pulsa "
+                             "«Preparar».")
             return
         kind, sid = current
         song = self.library.get(sid)

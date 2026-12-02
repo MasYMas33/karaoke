@@ -172,7 +172,7 @@ def test_karaoke_window_and_turns(libdir, monkeypatch):
     assert [(t.song_id, t.singer) for t in w.turns.turns] == [(other.id, "Beto")]
     w.turns.add(song.id, "Ana")
     w._turns_changed()
-    assert w.btn_side_turns.text() == "Turnos · 2"
+    assert w.nav_turns.text().split() == ["Turnos", "2"]
 
     w.start_next_turn()
     k = w.karaoke
@@ -218,7 +218,7 @@ def test_karaoke_window_and_turns(libdir, monkeypatch):
     k.canvas.grab().save(str(out / "karaoke_siguiente.png"))
     k.next_turn()
     assert w.loaded_id == song.id and w.now_singer == "Ana" and len(w.turns) == 0
-    w.show_side(w.SIDE_TURNS)
+    w.show_page(w.PAGE_TURNS)
     w.show_page(w.PAGE_SONG)
     w.tabs.setCurrentWidget(w.mixer_box)
     app.processEvents()

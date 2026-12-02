@@ -38,7 +38,7 @@ SECTIONS = [
     ("micro", "Micrófono", "Entradas, cuántos micros, ganancia, volumen y pruebas de la tarjeta."),
     ("efectos", "Efectos de voz", "Reverb, eco, compresor, auto-tune… y presets propios."),
     ("puntuacion", "Tono y puntuación", "Guía de tono en la pantalla y cómo se puntúa."),
-    ("grupo", "FIESTA", ""),
+    ("grupo", "OPCIONES DE LA FIESTA", ""),
     ("fiesta", "Modo fiesta (móviles)", "Tus amigos ponen canciones en la cola desde su móvil."),
     ("bgm", "Música entre turnos", "Música de fondo mientras no canta nadie."),
     ("cantantes", "Cantantes", "Perfiles: foto, tono preferido y récords de cada uno."),
@@ -48,7 +48,7 @@ SECTIONS = [
     ("separacion", "Separación de pistas", "Modelos de IA para separar la voz y los instrumentos."),
     ("letra", "Letra", "Búsqueda en internet, transcripción y sincronización palabra a palabra."),
     ("grupo", "APLICACIÓN", ""),
-    ("biblioteca", "Biblioteca", "Carpetas de música que la app vigila."),
+    ("biblioteca", "Carpetas de música", "Carpetas de música que la app vigila."),
     ("acerca", "Actualizaciones y errores", "Versión instalada, nuevas versiones e informes de errores."),
 ]
 
@@ -72,8 +72,11 @@ class SettingsWindow(QDialog):
     """Ajustes organizados por secciones. `host` es la ventana principal (None en las pruebas sueltas:
     entonces solo salen las secciones que no necesitan el reproductor)."""
 
-    def __init__(self, settings: config.Settings, host=None, parent=None):
-        super().__init__(parent if parent is not None else host)
+    def __init__(self, settings: config.Settings, host=None, parent=None, embedded: bool = False):
+        super().__init__(parent if parent is not None or embedded else host)
+        self.embedded = embedded
+        if embedded:  # 0.20: va dentro de la ventana principal, como una página más
+            self.setWindowFlags(Qt.Widget)
         self.settings = settings
         self.host = host
         self.setWindowTitle("Ajustes")
@@ -136,6 +139,10 @@ class SettingsWindow(QDialog):
             self.pages[key] = content
         self.nav.currentItemChanged.connect(self._nav_changed)
 
+        if embedded:
+            self._loading = False
+            self.show_section("audio")
+            return
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.button(QDialogButtonBox.Close).setText("Cerrar")
         buttons.rejected.connect(self.close)
@@ -207,6 +214,13 @@ class SettingsWindow(QDialog):
             h.mic_panel.sync_state()
         elif key == "fiesta":
             self.pages["fiesta"].refresh()
+        elif key == "bgm":  # 0.20: también se cambia desde la página Turnos
+            page, s = self.pages["bgm"], self.settings
+            for widget, value in ((page.bgm_on, bool(s.bgm_enabled)),
+                                  (page.bgm_vol, int(round(float(s.bgm_volume) * 100)))):
+                widget.blockSignals(True)
+                widget.setChecked(value) if widget is page.bgm_on else widget.setValue(value)
+                widget.blockSignals(False)
         elif key == "biblioteca":
             self._refresh_folders()
         elif key == "separacion":
@@ -215,10 +229,14 @@ class SettingsWindow(QDialog):
     def mic_visible(self) -> bool:
         return self.isVisible() and self.current_section() in ("micro", "efectos", "puntuacion")
 
-    def closeEvent(self, event):
+    def flush(self) -> None:
+        """Aplica ya un cambio de tarjeta que estaba esperando (al salir de Ajustes o cerrar)."""
         if self._audio_timer.isActive():
             self._audio_timer.stop()
             self._audio_apply_now()
+
+    def closeEvent(self, event):
+        self.flush()
         super().closeEvent(event)
 
     def apply(self) -> None:
@@ -300,7 +318,7 @@ class SettingsWindow(QDialog):
         for combo in (self.output, self.pa_pair, self.iem, self.iem_pair, self.input, self.blocksize, self.rate):
             combo.currentIndexChanged.connect(self._audio_changed)
         self.normalize.toggled.connect(self._audio_changed)
-        audio.addRow("", _note("Las pistas que suenan en la sala o en los cascos se eligen en el Mezclador "
+        audio.addRow("", _note("Las pistas que suenan en la sala o en los cascos se eligen en la Mezcla "
                                "de cada canción. Los cambios de tarjeta se aplican al momento."))
         return w
 
@@ -536,7 +554,7 @@ class SettingsWindow(QDialog):
         installed = engine_installed()
         text = ""
         if self.host is not None:
-            text = self.host.engine_label.text()
+            text = getattr(self.host, "engine_text", "").replace("\n", " · ")
         if not installed:
             text = "Motor de IA sin descargar"
         self.engine_info.setText(text)
@@ -602,7 +620,7 @@ class SettingsWindow(QDialog):
             row.addWidget(b2)
             row.addStretch(1)
             v.addLayout(row)
-        v.addWidget(_note("Las canciones nuevas de esas carpetas aparecen solas en «Por analizar». Para "
+        v.addWidget(_note("Las canciones nuevas de esas carpetas aparecen solas en la Biblioteca. Para "
                           "copiar archivos sueltos usa «Importar canciones…» o arrástralos a la ventana."))
         self._refresh_folders()
         return w

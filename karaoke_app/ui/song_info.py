@@ -1,4 +1,4 @@
-"""Ficha de una canción (panel derecho): datos, pistas, letra y accesos rápidos."""
+"""Ficha de una canción (pestaña «Vídeo y detalles» de la canción): datos, pistas, letra y accesos rápidos."""
 from __future__ import annotations
 
 import html
@@ -121,6 +121,14 @@ class SongInfoPanel(QWidget):
         outer.addWidget(self.empty, 1)
         self.set_song(None)
 
+    compact = False
+
+    def set_compact(self, on: bool) -> None:
+        """0.20: dentro de la página de la canción el título y los botones de cantar ya están arriba;
+        aquí quedan los datos, el vídeo y la carpeta."""
+        self.compact = on
+        self.set_song(getattr(self, "song", None))
+
     def set_song(self, song: lib.Song | None) -> None:
         self.song = song
         has = song is not None
@@ -128,6 +136,10 @@ class SongInfoPanel(QWidget):
                   self.btn_play, self.btn_lyrics, self.btn_mixer,
                   self.details.parentWidget().parentWidget(), self.btn_folder, self.btn_video):
             w.setVisible(has)
+        if self.compact:
+            for w in (self.title, self.artist, self.badge, self.btn_sing, self.btn_turn,
+                      self.btn_play, self.btn_lyrics, self.btn_mixer):
+                w.setVisible(False)
         self.empty.setVisible(not has)
         if not has:
             return

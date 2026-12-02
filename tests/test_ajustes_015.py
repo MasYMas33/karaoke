@@ -34,16 +34,22 @@ def test_todas_las_secciones_y_accesos_directos(libdir, monkeypatch):
     assert win is w.settings_window and win.isVisible() and not win.isModal()
     assert win.sections() == ["audio", "micro", "efectos", "puntuacion", "fiesta", "bgm", "cantantes",
                               "pantalla", "separacion", "letra", "biblioteca", "acerca"]
-    # Cada acceso abre su sección, siempre en la misma ventana
-    w.nav_mic.click()
+    # 0.20: los Ajustes son una página de la ventana principal, no otra ventana
+    assert win.parent() is not None and w.pages.currentIndex() == w.PAGE_SETTINGS and w.nav_settings.isChecked()
+    # Cada acceso abre su sección, siempre en la misma página
+    w.mic_quick.popup_over(w.btn_mic_menu)
+    w.mic_quick.findChildren(type(w.btn_mic), "linkButton")[0].click()
     assert w.open_settings() is win and win.current_section() == "micro" and win.mic_visible()
     assert w.mic_panel.rows[0].isVisible() and not w.mic_panel.rows[1].isVisible()
     w.show_page(w.PAGE_MIC)
     assert win.current_section() == "micro"
     w.mic_panel.btn_audio.click()
     assert win.current_section() == "audio"
-    w.nav_party.click()
+    w.open_party_dialog()
     assert win.current_section() == "fiesta"
+    # Al ir a otra página se sale de Ajustes y el menú lo marca
+    w.nav_turns.click()
+    assert w.pages.currentIndex() == w.PAGE_TURNS and not win.isVisible()
     page = w.open_party_dialog()
     assert page is win.pages["fiesta"] and "escanean" in page.findChildren(type(page.state))[0].text()
     w.party_box.btn_opts.click()

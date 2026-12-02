@@ -44,7 +44,8 @@ def test_controles_con_nombre(libdir, monkeypatch):
     assert {"Posición de la canción", "Volumen de la voz guía", "Volumen de la música"} <= names
     assert any(b.accessibleName().startswith("Silenciar ") for b in w.findChildren(QPushButton))
     assert any(b.accessibleName() == "Subir medio tono" for b in w.findChildren(QPushButton))
-    assert w.search.accessibleName() and w.status_filter.accessibleName()
+    assert w.search.accessibleName() and w.view_filter.accessibleName()
+    assert all(b.accessibleName() for b in w.view_filter.buttons.values())
     win.close()
     w.close()
 

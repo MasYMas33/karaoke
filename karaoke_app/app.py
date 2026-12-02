@@ -107,6 +107,29 @@ QCheckBox::indicator:indeterminate { background: #7a3a66; border-color: #e85fb6;
 QLabel#eta { font-size: 10.5pt; }
 QLabel#queueNow { background: #222327; border-radius: 8px; padding: 10px; }
 
+/* 0.20: páginas con recuadros (Turnos, Preparación), barra de marcadas y menú del micro */
+QFrame#card { background: #232428; border: 1px solid #34363b; border-radius: 10px; }
+QFrame#errorCard { background: #26221c; border: 1px solid #5a4a2a; border-radius: 10px; }
+QLabel#cardTitle { font-size: 11.5pt; font-weight: 700; }
+QFrame#card QListWidget, QFrame#errorCard QListWidget, QListWidget#turnsList { border: none; background: transparent; }
+QFrame#card QListWidget::item, QFrame#errorCard QListWidget::item { padding: 8px 6px; border-bottom: 1px solid #2f3136; }
+QFrame#card QListWidget::item:selected, QFrame#errorCard QListWidget::item:selected { background: #3a2536; color: white; }
+QFrame#card QScrollArea, QFrame#card QScrollArea > QWidget > QWidget { background: transparent; }
+QFrame#markBar { background: #2e2231; border: 1px solid #5a2a4c; border-radius: 8px; }
+QPushButton#flat, QPushButton#linkButton { background: transparent; border: 1px solid transparent; }
+QPushButton#flat:hover { background: #2b2d31; }
+QPushButton#linkButton { color: #ff7ac8; padding: 4px 2px; font-weight: 600; }
+QPushButton#linkButton:hover { color: #ffd1ec; text-decoration: underline; }
+QPushButton#prepCard { text-align: left; padding: 10px 12px; border-radius: 8px; background: #1d1e22;
+    border: 1px solid #2f3136; color: #c9ccd1; font-size: 9.5pt; }
+QPushButton#prepCard:hover { background: #24262a; }
+QFrame#micQuick { background: #2b2d31; border: 1px solid #4a4c52; border-radius: 10px; }
+QPushButton#micButton { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+QPushButton#micMenuButton { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none;
+    padding: 7px 9px; }
+/* Los fondos de las zonas con barra de desplazamiento (Ajustes) siguen el tema oscuro */
+QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }
+
 /* Reproductor (abajo) */
 QFrame#playerBar { background: #111214; border-top: 1px solid #2a2c30; }
 QLabel#npTitle { font-size: 11.5pt; font-weight: 700; }
@@ -133,7 +156,8 @@ QFrame#karaokeMixer { background: #141018; border-top: 1px solid #3a2536; }
 /* Foco del teclado visible (accesibilidad, WCAG 2.4.7): con la hoja de estilos Qt deja de dibujar
    el recuadro de foco, así que se marca con un borde rosa que contrasta con el fondo */
 QPushButton:focus, QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus,
-QPushButton#navButton:focus, QPushButton#sideLink:focus, QPushButton#segButton:focus { border: 1px solid #ff7ac8; }
+QPushButton#navButton:focus, QPushButton#sideLink:focus, QPushButton#segButton:focus,
+QPushButton#linkButton:focus, QPushButton#flat:focus, QPushButton#prepCard:focus { border: 1px solid #ff7ac8; }
 QPushButton#primary:focus, QPushButton#playButton:focus { border: 2px solid #ffd1ec; }
 QSlider::handle:horizontal:focus, QSlider::handle:vertical:focus { background: #ff7ac8; border: 2px solid white; }
 QCheckBox::indicator:focus { border: 2px solid #ff7ac8; }

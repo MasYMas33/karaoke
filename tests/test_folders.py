@@ -147,12 +147,12 @@ def test_ui_folders_and_queue(libdir, monkeypatch):
     assert q.pending_songs() == [ids["Tres"], ids["Dos"], ids["Uno"]]
     status = {w.table.item(r, 0).text(): w.table.item(r, 3).text() for r in range(w.table.rowCount())}
     assert status["Tres"] == "En cola (1º)"
-    # Filtro: en cola / sin analizar
-    w.status_filter.setCurrentIndex(w.status_filter.findData("queued"))
+    # Filtro: las tres siguen «por preparar» mientras esperan; ninguna está lista
+    w.set_library_view("todo")
     assert w.table.rowCount() == 3
-    w.status_filter.setCurrentIndex(w.status_filter.findData("pending"))
+    w.set_library_view("ready")
     assert w.table.rowCount() == 0
-    w.status_filter.setCurrentIndex(0)
+    w.set_library_view("all")
     w.grab().save(str(libdir / "ui_cola.png"))
     w.close()
     L.close()
@@ -262,7 +262,7 @@ def test_eta_and_overall_progress(libdir):
 
 
 def test_library_split_todo_and_ready(libdir):
-    """La biblioteca se divide en “Por analizar” y “Analizadas”."""
+    """0.20: una sola biblioteca con filtro (Todas, Listas, Por preparar, Con error)."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
@@ -280,6 +280,7 @@ def test_library_split_todo_and_ready(libdir):
     for name in config.REQUIRED_STEMS:
         make_song(song.stems_dir / f"{name}.flac", seconds=1)
     L.update(ids[0], status=lib.SEPARATED, lyrics_status=lib.LYR_SYNCED)
+    L.update(ids[2], status=lib.ERROR, error="archivo dañado")
     assert L.get(ids[0]).has_stems()
 
     q = _stopped_queue(L)
@@ -287,18 +288,29 @@ def test_library_split_todo_and_ready(libdir):
     w.show()
     app.processEvents()
     titles = lambda: sorted(w.table.item(r, 0).text() for r in range(w.table.rowCount()))  # noqa: E731
-    assert w.library_view == "ready"  # al abrir, lo que ya se puede cantar
-    assert titles() == ["Uno"]
-    assert w.nav_ready.text().endswith("1") and w.nav_todo.text().endswith("2")
-    assert not w.btn_analyze.isVisible()
+    assert w.library_view == "all" and titles() == ["Dos", "Tres", "Uno"]
+    assert [b.text().split()[-1] for b in w.view_filter.buttons.values()] == ["3", "1", "2", "1"]
+    assert w.nav_library.text().split() == ["Biblioteca", "3"]
+    w.view_filter.buttons["ready"].click()
+    assert w.library_view == "ready" and titles() == ["Uno"]
+    assert not w.btn_analyze_all.isVisible()
     w.show_page(w.PAGE_TODO)
-    assert titles() == ["Dos", "Tres"] and w.btn_analyze.isVisible()
-    assert [w.status_filter.itemData(i) for i in range(w.status_filter.count())] == ["", "pending", "queued", "error"]
-    # En cola: aparece la barra total con el tiempo que falta
+    assert titles() == ["Dos", "Tres"] and w.btn_analyze_all.isVisible()
+    w.show_library("error")
+    assert titles() == ["Tres"]
+    # La página Preparación muestra los errores para reintentarlos
+    w.show_page(w.PAGE_PREP)
+    assert w.prep_page.err_box.isVisible() and w.prep_page.errors.count() == 1
+    w.prep_page.btn_retry.click()
+    assert q.pending_songs() == [ids[2]] and w.prep_page.errors.count() == 0
+    # En cola: aparece la barra total con el tiempo que falta, y el aviso del menú
     w.analyze_songs([ids[1]])
     app.processEvents()
     assert w.queue_panel.total_box.isVisible()
     assert "faltan" in w.queue_panel.eta.text()
+    assert w.prep_card.isVisible() and w.nav_prep.text().split() == ["Preparación", "2"]
+    w.prep_card.click()
+    assert w.pages.currentIndex() == w.PAGE_PREP and w.nav_prep.isChecked()
     w.close()
     L.close()
 
@@ -325,8 +337,8 @@ def test_mark_several_songs_and_add_to_queue(libdir):
     # Marcar dos casillas a mano
     for t in ("Dos", "Cuatro"):
         w.table.item(row_of(t), 0).setCheckState(Qt.Checked)
-    assert w.mark_label.text() == "2 marcadas"
-    assert w.btn_analyze.text() == "Añadir 2 a la cola"
+    assert w.mark_label.text() == "2 marcadas" and w.mark_bar.isVisible()
+    assert w.btn_analyze.text() == "Preparar 2"
     assert w.mark_all.checkState() == Qt.PartiallyChecked
     # Los botones actúan sobre las marcadas aunque haya otra fila seleccionada
     w.table.selectRow(row_of("Uno"))
@@ -334,7 +346,7 @@ def test_mark_several_songs_and_add_to_queue(libdir):
     app.processEvents()
     queued = [L.get(s).title for s in q.pending_songs()]
     assert queued == ["Dos", "Cuatro"]
-    assert w.mark_label.text() == "" and not w.btn_unmark.isVisible()  # se desmarcan al añadirlas
+    assert w.mark_label.text() == "" and not w.mark_bar.isVisible()  # se desmarcan al añadirlas
     # "Marcar todas" y luego "Analizarlas primero"
     w.mark_all.click()
     assert w.mark_label.text() == "4 marcadas"
@@ -348,8 +360,8 @@ def test_mark_several_songs_and_add_to_queue(libdir):
     L.close()
 
 
-def test_side_panel_switches_queue_and_song_info(libdir):
-    """El panel derecho muestra la ficha de la canción analizada y se puede cambiar a la cola."""
+def test_song_page_tabs_and_details(libdir):
+    """0.20: doble clic abre la página de la canción (letra, mezcla y detalles); ya no hay panel derecho."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
@@ -371,27 +383,21 @@ def test_side_panel_switches_queue_and_song_info(libdir):
     w = MainWindow(L, config.Settings(), q)
     w.show()
     app.processEvents()
-    assert w.side_stack.currentIndex() == w.SIDE_QUEUE  # sin canción elegida: la cola
-    w.table.selectRow(0)  # "Uno", analizada
+    assert not hasattr(w, "side_stack")
+    assert w.select_song(ids[0])
+    w._open_song()
     app.processEvents()
-    assert w.side_stack.currentIndex() == w.SIDE_INFO and w.btn_side_info.isChecked()
-    assert w.info_panel.title.text() == "Uno"
-    assert w.info_panel.badge.text() == "Lista para cantar"
+    assert w.pages.currentIndex() == w.PAGE_SONG and w.nav_library.isChecked()
+    assert w.song_title.text() == "A – Uno" or "Uno" in w.song_title.text()
+    assert [w.tabs.tabText(i) for i in range(w.tabs.count())] == ["Letra", "Mezcla, tono y velocidad",
+                                                                   "Vídeo y detalles"]
     assert "Duración" in w.info_panel.details.text()
-    # El usuario cambia a la cola a mano y se queda ahí mientras siga en la misma canción
-    w.btn_side_queue.click()
-    assert w.side_stack.currentIndex() == w.SIDE_QUEUE
-    w._update_detail()
-    assert w.side_stack.currentIndex() == w.SIDE_QUEUE
-    w.btn_side_info.click()
-    assert w.side_stack.currentIndex() == w.SIDE_INFO
-    # Una canción sin analizar muestra la cola, pero su ficha sigue disponible
-    w.show_page(w.PAGE_TODO)
-    w.table.selectRow(0)
+    assert not w.info_panel.btn_sing.isVisible()  # el botón de cantar ya está arriba
+    assert not w.btn_separate.isVisible() and w.btn_song_sing.isVisible()
+    w.show_page(w.PAGE_LIBRARY)
+    assert w.select_song(ids[1])
+    w._open_song()
     app.processEvents()
-    assert w.current_song.title == "Dos"
-    assert w.side_stack.currentIndex() == w.SIDE_QUEUE
-    w.btn_side_info.click()
-    assert w.info_panel.badge.text() == "Sin analizar"
+    assert w.btn_separate.isVisible()
     w.close()
     L.close()
