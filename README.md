@@ -201,6 +201,13 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 - Además: se pide a los buscadores que no indexen nada (`robots.txt`, `X-Robots-Tag`, `noindex`), la página no se puede meter en otras webs, no se guarda registro de quién entra, y cada móvil tiene un límite de peticiones por minuto. No se pide ningún dato: solo el nombre con el que se apunta cada uno. Cloudflare transporta la conexión (como cualquier proveedor de internet).
 - Por internet no hace falta tocar el firewall de Windows (la conexión sale del equipo); el aviso del firewall solo aparece si se usa solo la wifi.
 
+### Accesible con teclado y lector de pantalla (0.19.1)
+- **Foco visible**: al moverte con Tab, el botón, la lista o el control que tiene el foco se marca con un borde rosa (antes no se veía dónde estabas).
+- **Nombres para el lector de pantalla** (NVDA, Narrador): los deslizadores de volumen, los botones −/+ de tono y velocidad, M/S del mezclador, los colores y las listas desplegables que no tenían etiqueta ahora dicen qué son («Volumen de Voz», «Subir medio tono», «Silenciar Voz»…).
+- **Barra de posición con teclado**: con las flechas, RePág/AvPág, Inicio y Fin también salta la canción (antes solo con el ratón).
+- **Contraste**: el rosa de los botones principales (Reproducir, Añadir a la cola…) es un poco más oscuro para que el texto blanco se lea bien (4,8:1).
+- **Página del móvil**: pestañas Buscar/Cola con flechas, la cola ya no le quita el foco a «Quitar» cada 4 segundos, se anuncia cuántas canciones encuentra la búsqueda, y los campos y el rosa de los botones tienen más contraste.
+
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
 

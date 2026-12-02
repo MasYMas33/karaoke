@@ -10,7 +10,7 @@
 <style>
   :root {
     --bg: #14121c; --panel: #1f1c2b; --line: #2e2a40; --text: #f4f2fa; --muted: #a29cb8;
-    --accent: #e0479e; --accent-2: #ff7ac2; --ok: #3ccf8e; --warn: #f2b84b;
+    --accent: #c93589; --accent-2: #ff7ac2; --ok: #3ccf8e; --warn: #f2b84b; --field: #77708f;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--bg); color: var(--text);
@@ -25,8 +25,9 @@
   .now b { font-size: 17px; }
   label { display: block; font-size: 14px; color: var(--muted); margin: 14px 0 6px; }
   input { width: 100%; font: inherit; font-size: 17px; color: var(--text); background: var(--panel);
-    border: 1px solid var(--line); border-radius: 12px; padding: 13px 14px; outline: none; }
-  input:focus { border-color: var(--accent); }
+    border: 1px solid var(--field); border-radius: 12px; padding: 13px 14px; outline: none; }
+  input::placeholder { color: var(--muted); opacity: 1; }
+  input:focus { border-color: var(--accent-2); }
   .closed { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: #3a2b12;
     color: var(--warn); display: none; }
   ul { list-style: none; padding: 0; margin: 12px 0 0; }
@@ -53,6 +54,9 @@
   #toast.ok { border-color: var(--ok); }
   #toast.err { border-color: var(--warn); }
   .hidden { display: none !important; }
+  section:focus { outline: none; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+    clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .chips:empty { display: none; }
   .chip { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 999px;
@@ -65,26 +69,27 @@
 <header>
   <h1>Karaoke <span>IA</span></h1>
   <div class="now" id="now"><small>Ahora</small><b id="nowText">Nadie está cantando todavía</b></div>
-  <div class="closed" id="closed">La cola está cerrada ahora mismo. Vuelve a probar en un rato.</div>
+  <div class="closed" id="closed" role="status">La cola está cerrada ahora mismo. Vuelve a probar en un rato.</div>
 </header>
 
 <main>
-  <section id="tabBuscar">
+  <section id="tabBuscar" role="tabpanel" aria-labelledby="btnBuscar">
     <label for="name">Tu nombre</label>
     <input id="name" maxlength="24" autocomplete="nickname" placeholder="Ej.: Lucía">
     <div id="singers" class="chips" role="group" aria-label="O toca tu nombre si ya has cantado"></div>
     <label for="q">Busca una canción</label>
     <input id="q" type="search" autocomplete="off" placeholder="Título o artista">
-    <ul id="results"></ul>
+    <ul id="results" aria-label="Canciones"></ul>
+    <p id="resultsInfo" class="sr-only" role="status" aria-live="polite"></p>
   </section>
-  <section id="tabCola" class="hidden">
-    <ul id="queue"></ul>
+  <section id="tabCola" class="hidden" role="tabpanel" aria-labelledby="btnCola" tabindex="-1">
+    <ul id="queue" aria-label="Turnos"></ul>
   </section>
 </main>
 
-<nav role="tablist">
-  <button role="tab" id="btnBuscar" aria-selected="true">Buscar</button>
-  <button role="tab" id="btnCola" aria-selected="false">Cola</button>
+<nav role="tablist" aria-label="Secciones">
+  <button role="tab" id="btnBuscar" aria-selected="true" aria-controls="tabBuscar">Buscar</button>
+  <button role="tab" id="btnCola" aria-selected="false" aria-controls="tabCola" tabindex="-1">Cola</button>
 </nav>
 <div id="toast" role="status" aria-live="polite"></div>
 
@@ -189,7 +194,7 @@ async function api(path, body) {
 }
 
 // ---- buscar ----
-let searchTimer = 0, lastQuery = null, isOpen = true;
+let searchTimer = 0, lastQuery = null, isOpen = true, queueKey = null;
 async function search() {
   const q = $("q").value.trim();
   if (q === lastQuery) return;
@@ -198,6 +203,8 @@ async function search() {
     const data = await api("api/buscar?q=" + encodeURIComponent(q));
     if (q !== lastQuery) return;
     const list = $("results");
+    $("resultsInfo").textContent = q ? (data.canciones.length === 1 ? "1 canción" :
+                                       data.canciones.length + " canciones") : "";
     if (!data.canciones.length) {
       empty(list, q ? "No hay ninguna canción con «" + q + "». Prueba con otra palabra." :
                       "Todavía no hay canciones listas para cantar.");
@@ -263,8 +270,15 @@ async function refresh() {
   }
   $("closed").style.display = data.abierto ? "none" : "block";
   const mine = data.turnos.filter((t) => t.mio).length;
-  $("btnCola").textContent = "Cola" + (data.turnos.length ? " · " + data.turnos.length : "");
+  $("btnCola").textContent = "Cola" + (data.turnos.length ? " · " + data.turnos.length : "") +
+                             (mine ? " (tú: " + mine + ")" : "");
   const list = $("queue");
+  // Accesibilidad: rehacer la lista cada 4 s quitaba el foco al botón «Quitar»; solo se rehace si cambia
+  const qKey = JSON.stringify(data.turnos);
+  if (qKey === queueKey) return;
+  const hadFocus = list.contains(document.activeElement);
+  queueKey = qKey;
+  if (hadFocus) $("tabCola").focus();
   if (!data.turnos.length) {
     empty(list, "No hay nadie esperando. ¡Apúntate!");
     return;
@@ -283,7 +297,6 @@ async function refresh() {
     li.prepend(n);
     return li;
   }));
-  if (mine) $("btnCola").textContent += " (tú: " + mine + ")";
 }
 
 // ---- pestañas ----
@@ -293,10 +306,21 @@ function show(tab) {
   $("tabBuscar").classList.toggle("hidden", cola);
   $("btnCola").setAttribute("aria-selected", String(cola));
   $("btnBuscar").setAttribute("aria-selected", String(!cola));
+  $("btnCola").tabIndex = cola ? 0 : -1;
+  $("btnBuscar").tabIndex = cola ? -1 : 0;
   if (cola) refresh();
 }
 $("btnBuscar").addEventListener("click", () => show("buscar"));
 $("btnCola").addEventListener("click", () => show("cola"));
+// Pestañas con el teclado: flechas izquierda/derecha, Inicio y Fin
+document.querySelector("nav").addEventListener("keydown", (e) => {
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+  e.preventDefault();
+  const toCola = e.key === "End" || ((e.key === "ArrowRight" || e.key === "ArrowLeft") &&
+                                     $("btnCola").getAttribute("aria-selected") !== "true");
+  show(toCola ? "cola" : "buscar");
+  (toCola ? $("btnCola") : $("btnBuscar")).focus();
+});
 
 search();
 refresh();

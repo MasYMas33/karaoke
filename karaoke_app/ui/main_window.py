@@ -108,6 +108,13 @@ class SeekSlider(QSlider):
             return
         super().mouseReleaseEvent(event)
 
+    def keyPressEvent(self, event):
+        # Accesibilidad: con el teclado (flechas, RePág/AvPág, Inicio/Fin) también se salta
+        before = self.value()
+        super().keyPressEvent(event)
+        if self.value() != before:
+            self.seek_requested.emit(self.value())
+
 
 class MainWindow(QMainWindow):
     COLS = ["Título", "Artista", "Duración", "Pistas", "Letra"]
@@ -358,10 +365,12 @@ class MainWindow(QMainWindow):
         self.search.setObjectName("search")
         self.search.setPlaceholderText("Buscar título, artista, álbum o letra")
         self.search.setClearButtonEnabled(True)
+        self.search.setAccessibleName("Buscar canciones")
         self.search.textChanged.connect(self.refresh)
         self.status_filter = QComboBox()
         self.status_filter.setMinimumWidth(190)
         self.status_filter.setToolTip("Mostrar solo algunas canciones")
+        self.status_filter.setAccessibleName("Mostrar solo algunas canciones")
         self.status_filter.currentIndexChanged.connect(self.refresh)
         row.addWidget(self.search, 1)
         row.addWidget(self.status_filter)
@@ -526,6 +535,7 @@ class MainWindow(QMainWindow):
         self.pos_slider = SeekSlider()
         self.pos_slider.setRange(0, 1000)
         self.pos_slider.setPageStep(50)
+        self.pos_slider.setAccessibleName("Posición de la canción")
         self.pos_slider.seek_requested.connect(self._seek)
         self.pos_slider.sliderMoved.connect(self._preview_seek)
         self.time_label = QLabel("0:00 / 0:00")
@@ -540,6 +550,7 @@ class MainWindow(QMainWindow):
         self.voice_slider.setFixedWidth(110)
         self.voice_slider.setValue(self.strips["vocals"].slider.value())
         self.voice_slider.setToolTip("Volumen de la voz principal (como en el mezclador)")
+        self.voice_slider.setAccessibleName("Volumen de la voz guía")
         self.voice_slider.valueChanged.connect(lambda val: self.strips["vocals"].slider.setValue(val))
         self.strips["vocals"].slider.valueChanged.connect(self._sync_voice_slider)
         self.btn_mixer = QPushButton("Mezclador")

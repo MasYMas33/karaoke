@@ -42,9 +42,10 @@ def _demo_timeline() -> Timeline:
 
 
 class _ColorButton(QPushButton):
-    def __init__(self, color: str, on_pick, parent=None):
+    def __init__(self, color: str, on_pick, name: str = "Color", parent=None):
         super().__init__(parent)
         self.color = color
+        self._name = name
         self._on_pick = on_pick
         self.setFixedWidth(64)
         self.clicked.connect(self._pick)
@@ -54,6 +55,7 @@ class _ColorButton(QPushButton):
         self.color = color
         self.setStyleSheet(f"background: {color}; border: 1px solid #888; min-height: 20px;")
         self.setToolTip(color)
+        self.setAccessibleName(f"{self._name}: {color}")
 
     def _pick(self) -> None:
         c = QColorDialog.getColor(QColor(self.color), self, "Elige un color")
@@ -102,6 +104,7 @@ class LyricsStyleDialog(QDialog):
             if not QFontDatabase.isPrivateFamily(fam):
                 self.font_box.addItem(fam, fam)
         self.font_box.setMaxVisibleItems(20)
+        self.font_box.setAccessibleName("Tipo de letra")
         self.bold = QCheckBox("Negrita")
         self.upper = QCheckBox("MAYÚSCULAS")
         font_row = QHBoxLayout()
@@ -113,14 +116,15 @@ class LyricsStyleDialog(QDialog):
         self.size_slider = QSlider(Qt.Horizontal)
         self.size_slider.setRange(60, 180)
         self.size_slider.setValue(int(round(float(settings.karaoke_text_size or 1.0) * 100)))
+        self.size_slider.setAccessibleName("Tamaño de la letra")
         self.size_label = QLabel()
         size_row = QHBoxLayout()
         size_row.addWidget(self.size_slider, 1)
         size_row.addWidget(self.size_label)
         form.addRow("Tamaño", size_row)
 
-        self.c_text = _ColorButton(self.lstyle.text, self._changed)
-        self.c_sung = _ColorButton(self.lstyle.sung, self._changed)
+        self.c_text = _ColorButton(self.lstyle.text, self._changed, "Color de la letra por cantar")
+        self.c_sung = _ColorButton(self.lstyle.sung, self._changed, "Color de la letra ya cantada")
         colors = QHBoxLayout()
         colors.addWidget(QLabel("Por cantar"))
         colors.addWidget(self.c_text)
@@ -132,8 +136,9 @@ class LyricsStyleDialog(QDialog):
 
         self.outline = QSlider(Qt.Horizontal)
         self.outline.setRange(0, 20)
+        self.outline.setAccessibleName("Grosor del contorno")
         self.outline.setToolTip("Un borde alrededor de cada letra: se lee mejor sobre vídeos claros")
-        self.c_outline = _ColorButton(self.lstyle.outline_color, self._changed)
+        self.c_outline = _ColorButton(self.lstyle.outline_color, self._changed, "Color del contorno")
         self.shadow = QCheckBox("Sombra")
         out_row = QHBoxLayout()
         out_row.addWidget(self.outline, 1)
@@ -147,6 +152,8 @@ class LyricsStyleDialog(QDialog):
         self.halign = QComboBox()
         for k, label in HALIGN.items():
             self.halign.addItem(label, k)
+        self.vpos.setAccessibleName("Posición vertical de la letra")
+        self.halign.setAccessibleName("Alineación de la letra")
         pos_row = QHBoxLayout()
         pos_row.addWidget(self.vpos, 1)
         pos_row.addWidget(self.halign, 1)
@@ -154,6 +161,7 @@ class LyricsStyleDialog(QDialog):
 
         self.guide = QSlider(Qt.Horizontal)
         self.guide.setRange(50, 200)
+        self.guide.setAccessibleName("Tamaño de la guía de tono")
         self.guide_label = QLabel()
         guide_row = QHBoxLayout()
         guide_row.addWidget(self.guide, 1)

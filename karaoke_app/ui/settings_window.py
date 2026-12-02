@@ -245,7 +245,9 @@ class SettingsWindow(QDialog):
         self.api.currentIndexChanged.connect(self._api_changed)
         audio.addRow("Sistema de audio", self.api)
         self.output = QComboBox()
+        self.output.setAccessibleName("Salida de la sala (altavoces)")
         self.pa_pair = QComboBox()
+        self.pa_pair.setAccessibleName("Canales de la sala")
         self.pa_pair.setToolTip("Canales de la tarjeta donde están los altavoces de la sala")
         out_row = QHBoxLayout()
         out_row.addWidget(self.output, 1)
@@ -256,7 +258,9 @@ class SettingsWindow(QDialog):
         self.iem.setToolTip("Una segunda mezcla para los cascos o el monitor de quien canta.\n"
                             "En el mezclador eliges qué pistas van a la sala, a los cascos o a las dos\n"
                             "(por ejemplo, la voz guía solo en los cascos).")
+        self.iem.setAccessibleName("Salida de los cascos (IEM)")
         self.iem_pair = QComboBox()
+        self.iem_pair.setAccessibleName("Canales de los cascos")
         self.iem_pair.setToolTip("Canales de la misma tarjeta donde van los cascos")
         iem_row = QHBoxLayout()
         iem_row.addWidget(self.iem, 1)
@@ -439,6 +443,7 @@ class SettingsWindow(QDialog):
         screen.addRow("Fondo", self.video_mode)
         folder_row = QHBoxLayout()
         self.video_folder = QLineEdit(s.video_folder)
+        self.video_folder.setAccessibleName("Carpeta de vídeos de fondo")
         self.video_folder.setPlaceholderText("Ninguna: fondo animado")
         self.video_folder.setToolTip("Carpeta con vídeos (MP4, MKV, WEBM…) que se ponen en bucle detrás de la letra")
         pick = QPushButton("Elegir…")
