@@ -60,6 +60,7 @@ from ..lyrics import CHAR_LANGUAGES
 from ..pitch import note_name
 from ..scoring import fold
 from .. import transform
+from ..party import url_without_token
 from ..video import VideoBackground
 from .meters import AMBER_TOP, GREEN_TOP, MeterState, db_frac, zone_color
 from .mixer import MixerPanel
@@ -672,7 +673,10 @@ class KaraokeCanvas(QWidget):
         self._paint_qr(p, QRectF(card.x() + h * 0.02, card.y() + h * 0.012 + cap_h, size, size))
         p.setFont(url_f)
         p.setPen(QColor(90, 80, 110))
-        url = QFontMetricsF(url_f).elidedText(self.party_url.removeprefix("http://").rstrip("/"),
+        # Por internet no hace falta enseñar la dirección; en la wifi sí ayuda (sin el código secreto)
+        shown = ("Sin conectarse a la wifi" if self.party_url.startswith("https://")
+                 else "Misma wifi · " + url_without_token(self.party_url))
+        url = QFontMetricsF(url_f).elidedText(shown,
                                                Qt.ElideMiddle, card.width() - h * 0.02)
         p.drawText(QRectF(card.x(), card.y() + h * 0.012 + cap_h + size, card.width(), url_h), Qt.AlignCenter, url)
         return card.x() - pad

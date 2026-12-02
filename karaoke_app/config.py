@@ -132,6 +132,8 @@ class Settings:
     party_open: bool = True       # se aceptan turnos nuevos desde los móviles
     party_max_turns: int = 2      # turnos esperando por móvil (0 = sin límite)
     party_ip: str = ""            # dirección que sale en el QR; vacío = la de la wifi/cable
+    party_remote: bool = True     # 0.19: entrar por internet, sin la wifi de casa (túnel de Cloudflare)
+    party_hours: int = 12         # 0.19: horas que vale el código secreto del QR
     bgm_enabled: bool = True      # música de fondo entre turnos (con la pantalla de karaoke abierta)
     bgm_volume: float = 0.35
     bgm_folder: str = ""          # vacío = canciones de la biblioteca al azar

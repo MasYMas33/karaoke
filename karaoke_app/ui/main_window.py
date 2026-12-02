@@ -46,7 +46,7 @@ from ..separation import device_description
 from ..turns import TurnQueue
 from ..profiles import ProfileBook
 from .profiles_dialog import ProfilesDialog
-from .. import party
+from .. import party, tunnel
 from ..bgm import BackgroundMusic
 from .party_panel import PartyBox
 from .settings_window import SettingsWindow
@@ -153,6 +153,8 @@ class MainWindow(QMainWindow):
         # Modo fiesta y música entre turnos (0.12)
         self.party_state = party.PartyState()
         self.party_server: party.PartyServer | None = None
+        self.party_tunnel: tunnel.Tunnel | None = None  # 0.19: entrar sin la wifi de casa
+        self._tunnel_seen = 0.0
         self._party_qr_cache: tuple[str, list] | None = None
         self._party_labels: dict[int, str] = {}
         self._party_ticks = 0
@@ -1826,11 +1828,27 @@ class MainWindow(QMainWindow):
     def party_error(self) -> str:
         return self.party_server.error if self.party_server is not None else ""
 
+    def party_remote_on(self) -> bool:
+        return self.party_tunnel is not None
+
+    def party_remote_status(self) -> str:
+        """Texto para Ajustes y el panel de Turnos sobre la conexión por internet."""
+        t = self.party_tunnel
+        if t is None:
+            return ""
+        return {tunnel.DOWNLOADING: "Preparando la conexión por internet (descarga única de unos 60 MB)…",
+                tunnel.STARTING: "Abriendo la conexión por internet…",
+                tunnel.READY: "Por internet: no hace falta la wifi de casa.",
+                tunnel.ERROR: t.error or "No se pudo abrir la conexión por internet.",
+                }.get(t.state, "")
+
     def party_url(self, local: bool = False) -> str:
         if not self.party_running():
             return ""
         if local:
             return self.party_server.url("127.0.0.1")
+        if self.party_tunnel is not None and self.party_tunnel.ready:
+            return self.party_server.public_url(self.party_tunnel.url)
         ips = party.lan_ips()
         ip = self.settings.party_ip if self.settings.party_ip in ips else (ips[0] if ips else "127.0.0.1")
         return self.party_server.url(ip)
@@ -1851,8 +1869,10 @@ class MainWindow(QMainWindow):
         s = self.settings
         if on:
             if self.party_server is None:
-                self.party_server = party.PartyServer(self.party_state, int(s.party_port or party.DEFAULT_PORT))
-            if ask_firewall and party.firewall_rule_exists() is False:
+                self.party_server = party.PartyServer(self.party_state, int(s.party_port or party.DEFAULT_PORT),
+                                                      hours=int(s.party_hours))
+            # Por internet no hace falta tocar el firewall (la conexión sale de este equipo)
+            if ask_firewall and not s.party_remote and party.firewall_rule_exists() is False:
                 answer = QMessageBox.question(
                     self, "Modo fiesta",
                     "Para que los móviles puedan entrar, el firewall de Windows tiene que dejar pasar la "
@@ -1860,21 +1880,54 @@ class MainWindow(QMainWindow):
                     "administrador una sola vez.")
                 if answer == QMessageBox.Yes:
                     party.allow_in_firewall(int(s.party_port or party.DEFAULT_PORT))
+            if not self.party_server.running:
+                self.party_server.new_token(int(s.party_hours))  # cada fiesta, un código nuevo
             if not self.party_server.start():
                 QMessageBox.warning(self, "Modo fiesta", self.party_server.error)
                 on = False
             else:
                 self._publish_catalog()
+                self._set_party_remote(bool(s.party_remote))
                 self.party_settings_changed()
-        elif self.party_server is not None:
-            self.party_server.stop()
+        else:
+            self._set_party_remote(False)
+            if self.party_server is not None:
+                self.party_server.stop()
         s.party_enabled = on
         s.save()
-        self.party_box.set_state(on, self.party_url())
+        self._refresh_party_views()
+        if on:
+            self.statusBar().showMessage("Modo fiesta: los móviles entran escaneando el código QR", 10000)
+
+    def _set_party_remote(self, on: bool) -> None:
+        """Enciende o apaga el túnel de internet (solo con el modo fiesta encendido)."""
+        if on and self.party_running():
+            if self.party_tunnel is None or self.party_tunnel.port != self.party_server.port:
+                if self.party_tunnel is not None:
+                    self.party_tunnel.stop()
+                self.party_tunnel = tunnel.Tunnel(self.party_server.port)
+                self.party_tunnel.start()
+        elif self.party_tunnel is not None:
+            self.party_tunnel.stop()
+            self.party_tunnel = None
+
+    def set_party_remote(self, on: bool) -> None:
+        self.settings.party_remote = bool(on)
+        self.settings.save()
+        self._set_party_remote(bool(on))
+        self._refresh_party_views()
+
+    def renew_party_code(self) -> None:
+        """Código nuevo para el QR: los móviles que ya entraron tienen que volver a escanear."""
+        if self.party_server is not None:
+            self.party_server.new_token(int(self.settings.party_hours))
+        self._refresh_party_views()
+
+    def _refresh_party_views(self) -> None:
+        on = self.party_running()
+        self.party_box.set_state(on, self.party_url(), remote=self.party_remote_status())
         if self._party_dialog is not None:
             self._party_dialog.refresh()
-        if on:
-            self.statusBar().showMessage(f"Modo fiesta: los móviles entran en {self.party_url()}", 10000)
 
     def open_party_dialog(self):
         """QR en grande y opciones del modo fiesta: Ajustes > Modo fiesta."""
@@ -1884,7 +1937,7 @@ class MainWindow(QMainWindow):
     def party_settings_changed(self) -> None:
         self._publish_party()
         if self.party_running():
-            self.party_box.set_state(True, self.party_url())
+            self._refresh_party_views()
 
     def _publish_catalog(self) -> None:
         """Las canciones listas para cantar (lo que se puede buscar desde el móvil)."""
@@ -1921,6 +1974,14 @@ class MainWindow(QMainWindow):
     def _party_tick(self) -> None:
         if not self.party_running():
             return
+        if self.party_server.expired:  # el código caducó: uno nuevo (el QR de la tele cambia solo)
+            self.renew_party_code()
+        t = self.party_tunnel
+        if t is not None:
+            t.poll()
+            if t.changed_at != self._tunnel_seen:  # cambió la conexión por internet: QR y textos
+                self._tunnel_seen = t.changed_at
+                self._refresh_party_views()
         changed = False
         for req in self.party_state.take_requests():
             if req.kind == "add" and self.library.get(req.song_id) is not None:
@@ -2020,6 +2081,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.timer.stop()
+        if self.party_tunnel is not None:
+            self.party_tunnel.stop()
         if self.party_server is not None:
             self.party_server.stop()
         self.bgm.stop()

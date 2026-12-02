@@ -68,7 +68,7 @@ class PartyBox(QFrame):
         self.btn = QPushButton("Activar modo fiesta")
         self.btn.setCheckable(True)
         self.btn.setToolTip("Los invitados se apuntan a cantar desde el móvil escaneando un código QR "
-                            "en la tele (misma wifi, sin instalar nada)")
+                            "en la tele (sin instalar nada y sin conectarse a tu wifi)")
         self.btn.toggled.connect(self.toggled)
         self.btn_opts = QPushButton("Ver el QR…")
         self.btn_opts.setToolTip("Código QR en grande y opciones (Ajustes > Modo fiesta)")
@@ -83,7 +83,7 @@ class PartyBox(QFrame):
         v.addWidget(self.info)
         self.set_state(False, "")
 
-    def set_state(self, on: bool, url: str, error: str = "") -> None:
+    def set_state(self, on: bool, url: str, error: str = "", remote: str = "") -> None:
         self.btn.blockSignals(True)
         self.btn.setChecked(on)
         self.btn.blockSignals(False)
@@ -93,8 +93,11 @@ class PartyBox(QFrame):
         self.btn.style().polish(self.btn)
         if error:
             self.info.setText(error)
+        elif on and remote:
+            self.info.setText(f"{remote}\nEl código QR sale en la pantalla de karaoke y en «Ver el QR».")
         elif on:
-            self.info.setText(f"Desde el móvil, en la misma wifi: {url}\nEl código QR sale en la pantalla de karaoke.")
+            self.info.setText("Desde el móvil, en la misma wifi. El código QR sale en la pantalla de karaoke "
+                              "y en «Ver el QR».")
         else:
             self.info.setText("Tus amigos ponen canciones en la cola desde su móvil: actívalo y que "
                               "escaneen el código QR de la tele.")
@@ -113,11 +116,15 @@ class PartyPage(QWidget):
 
         how = QLabel("<b>Cómo funciona</b><br>"
                      "1. Enciende el modo fiesta aquí o en el panel de Turnos.<br>"
-                     "2. Tus amigos escanean el código con la cámara del móvil (misma wifi, sin instalar nada). "
+                     "2. Tus amigos escanean el código con la cámara del móvil (sin instalar nada y, con "
+                     "«Entrar por internet», sin conectarse a tu wifi). "
                      "El código sale aquí y en la pantalla de karaoke entre canciones (tecla Q durante la "
                      "canción).<br>"
                      "3. Escriben su nombre, buscan una canción ya analizada y la ponen en la cola de turnos. "
-                     "Desde el móvil ven la cola, en qué puesto van y pueden quitar su turno.")
+                     "Desde el móvil ven la cola, en qué puesto van y pueden quitar su turno.<br><br>"
+                     "<b>Privacidad</b>: la página solo se abre con el código secreto del QR, que es nuevo en "
+                     "cada fiesta y caduca solo. Sin él no se ve nada, ni siquiera que hay un karaoke. "
+                     "No se pide ningún dato: solo el nombre con el que se apunta cada uno.")
         how.setWordWrap(True)
         how.setTextFormat(Qt.RichText)
         v.addWidget(how)
@@ -145,6 +152,27 @@ class PartyPage(QWidget):
         self.on.setChecked(bool(host.party_running()))
         self.on.toggled.connect(self._toggle)
         form.addRow(self.on)
+        self.remote = QCheckBox("Entrar por internet, sin conectarse a la wifi de casa")
+        self.remote.setToolTip("Usa una conexión gratuita y cifrada de Cloudflare (trycloudflare.com), sin "
+                               "cuenta ni puertos abiertos. La dirección es nueva y al azar en cada fiesta.")
+        self.remote.setChecked(bool(s.party_remote))
+        self.remote.toggled.connect(self._remote_changed)
+        form.addRow(self.remote)
+        code_row = QHBoxLayout()
+        self.hours = QSpinBox()
+        self.hours.setRange(1, 48)
+        self.hours.setSuffix(" h")
+        self.hours.setValue(int(s.party_hours))
+        self.hours.setToolTip("Pasado ese tiempo el código deja de valer y sale uno nuevo en la tele")
+        self.hours.valueChanged.connect(self._options_changed)
+        self.btn_code = QPushButton("Cambiar el código ahora")
+        self.btn_code.setToolTip("Los móviles que ya entraron tendrán que volver a escanear el QR "
+                                 "(por ejemplo, si el enlace se ha compartido fuera de la fiesta)")
+        self.btn_code.clicked.connect(self._renew)
+        code_row.addWidget(self.hours)
+        code_row.addWidget(self.btn_code)
+        code_row.addStretch(1)
+        form.addRow("El código del QR vale:", code_row)
         self.ip = QComboBox()
         self.ip.setToolTip("Si el móvil no carga la página, prueba otra dirección (el equipo puede tener varias redes)")
         ips = party.lan_ips() or ["127.0.0.1"]
@@ -153,7 +181,7 @@ class PartyPage(QWidget):
         if s.party_ip in ips:
             self.ip.setCurrentText(s.party_ip)
         self.ip.currentTextChanged.connect(self._ip_changed)
-        form.addRow("Dirección del QR:", self.ip)
+        form.addRow("Dirección en la wifi:", self.ip)
         self.open_ = QCheckBox("Aceptar turnos nuevos desde los móviles")
         self.open_.setToolTip("Desmárcalo para cerrar la lista (p. ej. al final de la noche) sin apagar el modo fiesta")
         self.open_.setChecked(bool(s.party_open))
@@ -190,12 +218,17 @@ class PartyPage(QWidget):
         qr, _ = self.host.party_qr()
         self.qr.set_matrix(qr)
         self.qr.setVisible(qr is not None)
-        self.url.setText(url if running else "")
+        # El código secreto no se enseña en texto: solo va dentro del QR
+        self.url.setText(party.url_without_token(url) if running else "")
         err = self.host.party_error()
-        self.state.setText(err or ("Escanea el código con la cámara del móvil (misma wifi) para apuntarte."
-                                   if running else "El modo fiesta está apagado. Márcalo abajo para que "
-                                   "aparezca el código QR."))
+        remote = self.host.party_remote_status() if running else ""
+        wifi = "Escanea el código con la cámara del móvil (misma wifi) para apuntarte."
+        self.state.setText(err or (remote + ("\nMientras tanto, solo en la misma wifi." if remote and
+                                             not url.startswith("https") else "")
+                                   if remote else wifi if running else
+                                   "El modo fiesta está apagado. Márcalo abajo para que aparezca el código QR."))
         self.btn_open.setEnabled(running)
+        self.btn_code.setEnabled(running)
         exists = party.firewall_rule_exists()
         if sys.platform != "win32":
             self.fw_label.setText("Solo hace falta en Windows.")
@@ -210,6 +243,14 @@ class PartyPage(QWidget):
         self.host.set_party(on)
         self.refresh()
 
+    def _remote_changed(self, on: bool) -> None:
+        self.host.set_party_remote(on)
+        self.refresh()
+
+    def _renew(self) -> None:
+        self.host.renew_party_code()
+        self.refresh()
+
     def _ip_changed(self, ip: str) -> None:
         self.host.settings.party_ip = ip
         self.host.settings.save()
@@ -220,6 +261,7 @@ class PartyPage(QWidget):
         s = self.host.settings
         s.party_open = self.open_.isChecked()
         s.party_max_turns = self.max_turns.value()
+        s.party_hours = self.hours.value()
         s.save()
         self.host.party_settings_changed()
 

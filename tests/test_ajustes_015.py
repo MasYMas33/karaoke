@@ -64,7 +64,8 @@ def test_el_modo_fiesta_se_enciende_desde_ajustes(libdir, monkeypatch):
     page.on.setChecked(True)
     try:
         assert w.party_running() and settings.party_enabled
-        assert page.url.text().startswith("http://") and w.party_box.btn.isChecked()
+        # 0.19: la dirección se enseña sin el código secreto (ese solo va en el QR)
+        assert page.url.text() and w.party_server.token not in page.url.text() and w.party_box.btn.isChecked()
         w.set_party(False)
         assert not page.on.isChecked()
     finally:
