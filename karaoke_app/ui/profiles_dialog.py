@@ -101,11 +101,13 @@ class ProfilesDialog(QDialog):
         self.name.editingFinished.connect(self._rename)
         form.addRow("Nombre", self.name)
         self.avatar = QComboBox()
+        self.avatar.setAccessibleName("Avatar")
         for a in AVATARS:
             self.avatar.addItem(a, a)
         self.avatar.currentIndexChanged.connect(self._avatar_changed)
         self.color = QPushButton()
         self.color.setFixedWidth(64)
+        self.color.setAccessibleName("Color del cantante")
         self.color.clicked.connect(self._pick_color)
         self.btn_photo = QPushButton("Foto…")
         self.btn_photo.setToolTip("Una foto para la tele en vez del dibujo")
@@ -123,6 +125,7 @@ class ProfilesDialog(QDialog):
         self.key = QSpinBox()
         self.key.setRange(-KEY_RANGE, KEY_RANGE)
         self.key.setSuffix(" semitonos")
+        self.key.setAccessibleName("Tono del cantante")
         self.key.valueChanged.connect(self._key_changed)
         self.key.setToolTip("Se aplica al empezar cada turno suyo. Si cambia el tono durante una canción\n"
                             "(Ctrl+↑/↓ en la pantalla de karaoke), se le recuerda solo para esa canción.")

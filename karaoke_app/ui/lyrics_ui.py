@@ -65,6 +65,7 @@ def parse_ts(text: str) -> float:
 
 def language_combo(current: str = "", auto: bool = True) -> QComboBox:
     combo = QComboBox()
+    combo.setAccessibleName("Idioma")
     if auto:
         combo.addItem("Detectar automáticamente", "")
     for code, name in LANGUAGES.items():
@@ -207,6 +208,8 @@ class LyricsSearchDialog(QDialog):
         self.title = QLineEdit(lyrics_search.clean_title(song.title))
         self.artist = QLineEdit(song.artist)
         self.title.setPlaceholderText("Título")
+        self.title.setAccessibleName("Título")
+        self.artist.setAccessibleName("Artista")
         self.artist.setPlaceholderText("Artista")
         self.btn_search = QPushButton("Buscar")
         self.btn_search.setDefault(True)
@@ -403,8 +406,10 @@ class TimingEditor(QDialog):
         self.btn_mark = QPushButton("Marcar inicio (K)")
         self.btn_mark.clicked.connect(self.mark)
         self.btn_earlier = QPushButton("−50 ms (,)")
+        self.btn_earlier.setAccessibleName("Adelantar la línea 50 milisegundos")
         self.btn_earlier.clicked.connect(lambda: self.nudge(-0.05))
         self.btn_later = QPushButton("+50 ms (.)")
+        self.btn_later.setAccessibleName("Retrasar la línea 50 milisegundos")
         self.btn_later.clicked.connect(lambda: self.nudge(0.05))
         self.now = QLabel("0:00.00")
         for w in (self.btn_listen, self.btn_pause, self.btn_mark, self.btn_earlier, self.btn_later):
@@ -435,6 +440,7 @@ class TimingEditor(QDialog):
         self.shift.setDecimals(2)
         self.shift.setSingleStep(0.1)
         self.shift.setSuffix(" s")
+        self.shift.setAccessibleName("Segundos para mover desde la línea elegida hasta el final")
         shift_row.addWidget(self.shift)
         btn_shift = QPushButton("Aplicar")
         btn_shift.clicked.connect(self.apply_shift)

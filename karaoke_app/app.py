@@ -22,11 +22,11 @@ QMainWindow, QStackedWidget > QWidget { background: #1e1f22; }
 QFrame#sidebar { background: #141518; border-right: 1px solid #2a2c30; }
 QLabel#logo { font-size: 17pt; font-weight: 700; color: #e85fb6; padding-left: 6px; }
 QLabel#sectionLabel { color: #7d828a; font-size: 8.5pt; font-weight: 600; letter-spacing: 1px; padding: 6px 8px 2px 8px; }
-QPushButton#navButton { text-align: left; padding: 9px 12px; border: none; border-radius: 8px;
+QPushButton#navButton { text-align: left; padding: 9px 12px; border: 1px solid transparent; border-radius: 8px;
     background: transparent; font-size: 11.5pt; font-weight: 600; color: #c9ccd1; }
 QPushButton#navButton:hover { background: #24262a; }
 QPushButton#navButton:checked { background: #2e2231; color: #ff7ac8; }
-QPushButton#sideLink { text-align: left; padding: 7px 12px; border: none; border-radius: 8px;
+QPushButton#sideLink { text-align: left; padding: 7px 12px; border: 1px solid transparent; border-radius: 8px;
     background: transparent; color: #c9ccd1; }
 QPushButton#sideLink:hover { background: #24262a; color: white; }
 QLabel#muted { color: #8b9098; }
@@ -61,8 +61,8 @@ QPushButton::menu-indicator { subcontrol-position: right center; right: 6px; }
 QGroupBox { font-weight: 700; border: 1px solid #2f3136; border-radius: 8px; margin-top: 14px; padding: 10px 8px 6px 8px; }
 QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
 QCheckBox { spacing: 8px; }
-QPushButton#primary { background: #c846a0; color: white; font-weight: 600; border: none; }
-QPushButton#primary:hover { background: #d95cb2; }
+QPushButton#primary { background: #bf3f99; color: white; font-weight: 600; border: none; }
+QPushButton#primary:hover { background: #b8358f; }
 QPushButton#primary:disabled { background: #4a3a45; color: #9a8f96; }
 QPushButton:checked { background: #b3261e; color: white; }
 QTableWidget#library { border: none; background: #1e1f22; alternate-background-color: #222327;
@@ -88,7 +88,7 @@ QPushButton#segButton { border: 1px solid #3a3c41; background: #222327; color: #
 QPushButton#segButton[pos="left"] { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 QPushButton#segButton[pos="right"] { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; }
 QPushButton#segButton[pos="middle"] { border-radius: 0; border-left: none; }
-QPushButton#segButton:checked { background: #c846a0; color: white; border-color: #c846a0; }
+QPushButton#segButton:checked { background: #bf3f99; color: white; border-color: #bf3f99; }
 QLabel#infoTitle { font-size: 15pt; font-weight: 700; }
 QLabel#infoBadge { border-radius: 9px; padding: 3px 10px; font-weight: 600; background: #2f3136; color: #c9ccd1; }
 QLabel#infoBadge[state="ready"] { background: #1f3b2b; color: #5fd38d; }
@@ -110,9 +110,9 @@ QLabel#queueNow { background: #222327; border-radius: 8px; padding: 10px; }
 /* Reproductor (abajo) */
 QFrame#playerBar { background: #111214; border-top: 1px solid #2a2c30; }
 QLabel#npTitle { font-size: 11.5pt; font-weight: 700; }
-QPushButton#playButton { background: #e85fb6; color: white; border: none; border-radius: 20px;
+QPushButton#playButton { background: #bf3f99; color: white; border: none; border-radius: 20px;
     min-width: 92px; min-height: 40px; font-weight: 700; }
-QPushButton#playButton:hover { background: #ff7ac8; }
+QPushButton#playButton:hover { background: #b8358f; }
 QPushButton#playButton:disabled { background: #3a3036; color: #8a7f86; }
 QSlider::groove:horizontal { height: 4px; background: #3a3c41; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: #e85fb6; border-radius: 2px; }
@@ -129,6 +129,15 @@ QSlider::add-page:vertical { background: #e85fb6; border-radius: 2px; }
 QSlider::handle:vertical { background: white; height: 14px; width: 14px; margin: 0 -5px; border-radius: 7px; }
 QPushButton#soloButton:checked { background: #c9a227; color: #1e1f22; }
 QFrame#karaokeMixer { background: #141018; border-top: 1px solid #3a2536; }
+
+/* Foco del teclado visible (accesibilidad, WCAG 2.4.7): con la hoja de estilos Qt deja de dibujar
+   el recuadro de foco, así que se marca con un borde rosa que contrasta con el fondo */
+QPushButton:focus, QComboBox:focus, QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus,
+QPushButton#navButton:focus, QPushButton#sideLink:focus, QPushButton#segButton:focus { border: 1px solid #ff7ac8; }
+QPushButton#primary:focus, QPushButton#playButton:focus { border: 2px solid #ffd1ec; }
+QSlider::handle:horizontal:focus, QSlider::handle:vertical:focus { background: #ff7ac8; border: 2px solid white; }
+QCheckBox::indicator:focus { border: 2px solid #ff7ac8; }
+QTableWidget#library:focus, QListWidget:focus { border: 1px solid #ff7ac8; }
 """
 
 

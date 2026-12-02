@@ -73,6 +73,7 @@ class StemStrip(QWidget):
         self.slider.setValue(100)
         self.slider.setMinimumHeight(80 if compact else 140)
         self.slider.setToolTip(f"Volumen de {self.title.text()} (doble clic: 100 %)")
+        self.slider.setAccessibleName(f"Volumen de {self.title.text()}")
         self.slider.valueChanged.connect(self._gain_changed)
         self.meter = _meter(80 if compact else 140)
         row = QHBoxLayout()
@@ -86,17 +87,20 @@ class StemStrip(QWidget):
         self.mute.setObjectName("muteButton")
         self.mute.setCheckable(True)
         self.mute.setToolTip("Silenciar esta pista")
+        self.mute.setAccessibleName(f"Silenciar {self.title.text()}")
         self.mute.toggled.connect(self._mute_toggled)
         self.solo = QPushButton("S" if compact else "Solo")
         self.solo.setObjectName("soloButton")
         self.solo.setCheckable(True)
         self.solo.setToolTip("Oír solo esta pista (y las demás que estén en solo)")
+        self.solo.setAccessibleName(f"Solo {self.title.text()}")
         self.solo.toggled.connect(self._solo_toggled)
 
         # Por dónde sale (solo cuando hay cascos): sala, cascos o las dos
         self.route = QComboBox()
         for key, label in (("both", "Ambas"), ("pa", "Sala"), ("iem", "Cascos")):
             self.route.addItem(label, key)
+        self.route.setAccessibleName(f"Salida de {self.title.text()}")
         self.route.setToolTip("Por dónde sale esta pista: " + ", ".join(ROUTE_LABELS.values()).lower())
         self.route.currentIndexChanged.connect(self._route_changed)
         self.route.setVisible(False)
@@ -180,6 +184,7 @@ class MasterStrip(QWidget):
         self.slider = QSlider(Qt.Vertical)
         self.slider.setRange(0, 150)
         self.slider.setValue(int(round(player.master * 100)))
+        self.slider.setAccessibleName("Volumen de la música")
         self.slider.setMinimumHeight(80 if compact else 140)
         self.slider.setToolTip("Volumen de la música: todas las pistas, sin los micros (doble clic: 100 %)\n"
                                "En el karaoke: ↑ / ↓ o Mayús + rueda del ratón")
@@ -236,6 +241,7 @@ class ToneBar(QWidget):
             b.setFixedWidth(34)
             b.setStyleSheet("padding: 4px 0px; font-weight: 700;")
             b.setToolTip(tip)
+            b.setAccessibleName(tip.split(" (")[0])
             b.clicked.connect(slot)
             return b
 
@@ -302,6 +308,7 @@ class MixerPanel(QWidget):
         lab.setObjectName("muted")
         self.presets = QComboBox()
         self.presets.setMinimumWidth(200)
+        self.presets.setAccessibleName("Mezcla")
         self.presets.setToolTip("Aplica una mezcla de volúmenes a todas las pistas")
         self.presets.activated.connect(self._preset_chosen)
         top.addWidget(lab)
@@ -346,6 +353,7 @@ class MixerPanel(QWidget):
             self.iem_slider = QSlider(Qt.Horizontal)
             self.iem_slider.setRange(0, 150)
             self.iem_slider.setMaximumWidth(220)
+            self.iem_slider.setAccessibleName("Volumen de los cascos")
             self.iem_slider.setValue(int(round(player.iem_volume * 100)))
             self.iem_slider.setToolTip("Volumen de la mezcla de los cascos (IEM), aparte del de la sala")
             self.iem_slider.valueChanged.connect(self._iem_changed)

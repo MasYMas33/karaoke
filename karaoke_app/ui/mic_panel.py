@@ -74,6 +74,7 @@ class ParamSlider(QWidget):
         self.name.setMinimumWidth(84)
         self.slider = QSlider(Qt.Horizontal)
         self.slider.setRange(0, int(round((hi - lo) / step)))
+        self.slider.setAccessibleName(label)
         self.value_label = QLabel("")
         self.value_label.setObjectName("muted")
         self.value_label.setMinimumWidth(62)
@@ -161,14 +162,17 @@ class MicRow(QWidget):
         self.title.setMinimumWidth(70)
         self.channel = QComboBox()
         self.channel.setToolTip("Canal de la entrada donde está enchufado este micro")
+        self.channel.setAccessibleName(f"Canal del micro {index + 1}")
         self.name = QLineEdit()
         self.name.setPlaceholderText("Quien tenga el turno" if index == 0 else f"Micro {index + 1}")
         self.name.setToolTip("Nombre que sale en la pantalla de karaoke y en las puntuaciones")
         self.name.setMaximumWidth(170)
+        self.name.setAccessibleName(f"Nombre del micro {index + 1}")
         self.gain = QSlider(Qt.Horizontal)
         self.gain.setRange(0, 200)
         self.gain.setValue(100)
         self.gain.setToolTip("Volumen de este micro")
+        self.gain.setAccessibleName(f"Volumen del micro {index + 1}")
         self.gain.setMaximumWidth(140)
         self.meter = DbMeter(show_scale=index == 0)
         self.note = QLabel("—")
@@ -242,12 +246,14 @@ class MicPanel(QWidget):
         self.monitor.toggled.connect(self._monitor_changed)
         self.input = QComboBox()
         self.input.setMinimumWidth(180)
+        self.input.setAccessibleName("Entrada del micrófono")
         self.input.currentIndexChanged.connect(self._input_changed)
         self.count = QComboBox()
         for i in range(1, MAX_MICS + 1):
             self.count.addItem("1 micro" if i == 1 else f"{i} micros", i)
         self.count.setToolTip("Varios micros a la vez: cada uno en un canal de la misma entrada (tarjeta con\n"
                               "varias entradas). Cada uno tiene su volumen, su rastro y su puntuación.")
+        self.count.setAccessibleName("Número de micros")
         self.count.setCurrentIndex(max(0, min(MAX_MICS, settings.mic_count) - 1))
         self.count.currentIndexChanged.connect(self._mics_changed)
         self.rows = [MicRow(i) for i in range(MAX_MICS)]
@@ -256,6 +262,7 @@ class MicPanel(QWidget):
         self.mic_route = QComboBox()
         for key, label in ROUTE_LABELS.items():
             self.mic_route.addItem(label, key)
+        self.mic_route.setAccessibleName("Por dónde se oyen los micros")
         self.mic_route.setToolTip("Por dónde se oyen los micros cuando hay cascos (Ajustes > Audio y tarjeta)")
         self.mic_route.setCurrentIndex(max(0, self.mic_route.findData(settings.routes.get("mic", "both"))))
         self.mic_route.currentIndexChanged.connect(self._route_changed)
@@ -325,6 +332,7 @@ class MicPanel(QWidget):
         prow.addWidget(QLabel("Efectos"))
         self.preset = QComboBox()
         self.preset.setMinimumWidth(200)
+        self.preset.setAccessibleName("Efectos guardados")
         self.preset.activated.connect(self._preset_chosen)
         self.btn_save = QPushButton("Guardar como…")
         self.btn_save.setToolTip("Guarda los efectos actuales con un nombre")
@@ -403,7 +411,9 @@ class MicPanel(QWidget):
             self.tune_key.addItem(n, i)
         self.tune_key.setToolTip("Tónica de la escala. «La de la canción» usa la tonalidad que la app detecta\n"
                                  "en la voz original")
+        self.tune_key.setAccessibleName("Tonalidad")
         self.tune_scale = QComboBox()
+        self.tune_scale.setAccessibleName("Escala")
         for key, label in SCALE_LABELS.items():
             self.tune_scale.addItem(label, key)
         self.tune_key.currentIndexChanged.connect(self._params_changed)
@@ -436,6 +446,7 @@ class MicPanel(QWidget):
         for key, label in DIFFICULTY_LABELS.items():
             self.difficulty.addItem(label, key)
         self.difficulty.setCurrentIndex(max(0, self.difficulty.findData(settings.score_difficulty)))
+        self.difficulty.setAccessibleName("Dificultad de la puntuación")
         self.difficulty.setToolTip("Cuánto se perdona desafinar (Fácil: 1,5 semitonos; Difícil: 0,6)")
         self.difficulty.currentIndexChanged.connect(self._score_changed)
         self.offset = ParamSlider("Retardo", -300, 300, 5, lambda v: f"{v:+.0f} ms",
