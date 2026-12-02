@@ -1,6 +1,8 @@
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# las pruebas nunca mandan informes a Sentry
+os.environ["KARAOKE_SENTRY_DSN"] = ""
 
 
 def pytest_sessionfinish(session, exitstatus):

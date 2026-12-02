@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import __version__, config
+from .. import __version__, config, error_reports
 from ..engine_setup import engine_installed
 from ..player import SAME_DEVICE, host_apis, input_devices, output_devices
 
@@ -49,7 +49,7 @@ SECTIONS = [
     ("letra", "Letra", "Búsqueda en internet, transcripción y sincronización palabra a palabra."),
     ("grupo", "APLICACIÓN", ""),
     ("biblioteca", "Biblioteca", "Carpetas de música que la app vigila."),
-    ("acerca", "Actualizaciones", "Versión instalada y nuevas versiones."),
+    ("acerca", "Actualizaciones y errores", "Versión instalada, nuevas versiones e informes de errores."),
 ]
 
 
@@ -610,7 +610,58 @@ class SettingsWindow(QDialog):
             btn.clicked.connect(lambda: self.host.check_updates(manual=True))
             v.addWidget(btn, 0, Qt.AlignLeft)
         v.addWidget(_note("La app también mira si hay una versión nueva al arrancar."))
+
+        # 0.18.0: informes de errores (Sentry)
+        v.addSpacing(14)
+        self.error_reports = QCheckBox("Enviar informes de errores y cierres inesperados")
+        self.error_reports.setChecked(self.settings.error_reports)
+        self.error_reports.toggled.connect(self._error_reports_changed)
+        v.addWidget(self.error_reports)
+        v.addWidget(_note("Si la app falla o se cierra de golpe, manda un informe técnico (en qué parte del "
+                          "programa falló, versión, Windows y tarjeta gráfica) para poder arreglarlo. No se "
+                          "manda tu nombre, el del equipo, la IP ni las rutas de tus carpetas, que se cambian "
+                          "por marcadores como «<usuario>» antes de salir del ordenador."))
+        row = QHBoxLayout()
+        self.error_test = QPushButton("Enviar un informe de prueba")
+        self.error_test.clicked.connect(self._error_test)
+        row.addWidget(self.error_test)
+        row.addStretch(1)
+        v.addLayout(row)
+        self.error_status = _note("")
+        v.addWidget(self.error_status)
+        self._refresh_error_reports()
         return w
+
+    def _error_reports_changed(self, on: bool) -> None:
+        if self._loading:
+            return
+        self.settings.error_reports = bool(on)
+        self.settings.save()
+        if on:
+            error_reports.start(self.settings)
+        else:
+            error_reports.stop()
+        self._refresh_error_reports()
+
+    def _refresh_error_reports(self) -> None:
+        if not error_reports.dsn():
+            text = "Esta versión todavía no tiene el código del proyecto Sentry: no se manda nada."
+        elif not error_reports.available():
+            text = "Falta la librería de Sentry en esta instalación: no se manda nada."
+        elif error_reports.is_active():
+            text = "Activado."
+        else:
+            text = "Apagado: no se manda nada."
+        self.error_status.setText(text)
+        self.error_test.setEnabled(error_reports.is_active())
+
+    def _error_test(self) -> None:
+        self.error_status.setText("Enviando…")
+        self.error_status.repaint()
+        try:
+            self.error_status.setText(error_reports.send_test())
+        except Exception as exc:  # noqa: BLE001
+            self.error_status.setText(f"No se pudo enviar: {exc}")
 
     # ---- guardar lo que no es audio ---------------------------------------------------------------
     def _other_store(self) -> None:

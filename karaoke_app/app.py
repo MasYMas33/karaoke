@@ -8,7 +8,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor, QIcon, QPalette
 from PySide6.QtWidgets import QApplication
 
-from . import config
+from . import __version__, config, error_reports
 from .engine_setup import engine_installed
 from .jobs import JobQueue
 from .library import Library
@@ -164,6 +164,9 @@ def setup_console_log() -> Path:
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / "karaoke.log"
     if sys.stdout is None or sys.stderr is None:
+        # 0.18.0: antes de escribir, mirar si la sesión anterior se cerró de golpe (se manda a Sentry)
+        if log_path.exists():
+            error_reports.check_log_for_crash(log_path)
         if log_path.exists() and log_path.stat().st_size > 5_000_000:
             log_path.replace(log_dir / "karaoke.anterior.log")
         stream = open(log_path, "a", encoding="utf-8", buffering=1, errors="replace")
@@ -177,7 +180,7 @@ def setup_console_log() -> Path:
         import faulthandler
         from datetime import datetime
 
-        print(f"--- Karaoke IA abierta {datetime.now():%Y-%m-%d %H:%M:%S} ---", file=sys.stderr, flush=True)
+        print(f"{error_reports.OPENED} {datetime.now():%Y-%m-%d %H:%M:%S} · v{__version__} ---", file=sys.stderr, flush=True)
         faulthandler.enable(sys.stderr, all_threads=True)
     except Exception:  # noqa: BLE001 - sin un archivo real (pruebas) no hace falta
         pass
@@ -199,6 +202,7 @@ def main() -> int:
 
     config.ensure_dirs()
     settings = config.Settings.load()
+    error_reports.start(settings)  # informes de errores (Sentry), si están permitidos en Ajustes
     library = Library()
     jobs = JobQueue(library, settings)
     if engine_installed():
@@ -211,6 +215,9 @@ def main() -> int:
         QTimer.singleShot(2000, window.check_updates)
     code = app.exec()
     library.close()
+    error_reports.flush()
+    # 0.18.0: marca de cierre normal; si falta, al abrir otra vez se sabe que se cerró de golpe
+    print(f"{error_reports.CLOSED} ---", file=sys.stderr, flush=True)
     return code
 
 
