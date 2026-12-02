@@ -18,7 +18,14 @@ import os
 NEED_GB = {
     "separar": 4.0,
     "letra": 4.0,
+    "whisper": 5.5,  # 0.20.1: Whisper large-v3 con 8 trozos a la vez (medido: llenaba los 8 GB)
 }
+
+# 0.20.1: parte de la memoria de la GPU que puede usar PyTorch. Por encima, PyTorch da un error
+# de memoria (que la app sabe manejar: suelta modelos y trabaja en trozos más pequeños) en vez de
+# pedir más al controlador, que en Windows la sacaría de la RAM sin avisar y todo iría hasta 20
+# veces más lento. Medido el 02-12 en la RTX 5060 de 8 GB: separar llega a 6,3 GB.
+PROCESS_FRACTION = 0.92
 
 # Para medir lo que pasa sin esta protección (herramientas/medir_vram.py): KARAOKE_VRAM_GUARD=0
 ENABLED = os.environ.get("KARAOKE_VRAM_GUARD", "1") != "0"
@@ -37,14 +44,69 @@ def _torch():
         return None
 
 
+_limited = False
+
+
+def limit_process(torch=None) -> bool:
+    """Que PyTorch no use más de PROCESS_FRACTION de la GPU (una vez por proceso)."""
+    global _limited
+    if _limited or not ENABLED:
+        return _limited
+    torch = torch or _torch()
+    if torch is None:
+        return False
+    try:
+        torch.cuda.set_per_process_memory_fraction(PROCESS_FRACTION)
+        _limited = True
+        total = torch.cuda.mem_get_info()[1] / 2**30
+        print(f"GPU: PyTorch limitado a {PROCESS_FRACTION * total:.1f} de {total:.1f} GB "
+              "(sin pasar a la RAM del ordenador)")
+    except Exception as exc:  # noqa: BLE001 - versión de PyTorch sin esta función
+        print("GPU: no se pudo limitar la memoria:", exc)
+    return _limited
+
+
+def is_oom(exc: BaseException) -> bool:
+    """¿Es un error de falta de memoria en la GPU?"""
+    try:
+        import torch
+
+        if isinstance(exc, torch.cuda.OutOfMemoryError):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return "out of memory" in str(exc).lower()
+
+
+def release_separation() -> bool:
+    """Suelta RoFormer y Demucs de la GPU (antes de Whisper, o al quedarse sin memoria)."""
+    torch = _torch()
+    released = _release_separation()
+    if torch is not None:
+        _drop(torch)
+    return released
+
+
+def release_all() -> None:
+    """Suelta todos los modelos de la GPU (para repetir un trabajo que se quedó sin memoria)."""
+    _release_separation()
+    _release_lyrics()
+    torch = _torch()
+    if torch is not None:
+        _drop(torch)
+
+
 def free_gb(torch=None) -> float | None:
     """GB que podría usar este proceso en la GPU: lo libre en la tarjeta + lo que PyTorch tiene
     reservado sin usar. None si no hay GPU."""
     torch = torch or _torch()
     if torch is None:
         return None
-    free, _total = torch.cuda.mem_get_info()
-    spare = torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+    free, total = torch.cuda.mem_get_info()
+    reserved = torch.cuda.memory_reserved()
+    spare = reserved - torch.cuda.memory_allocated()
+    if _limited:  # con el límite puesto, PyTorch no puede pasar de PROCESS_FRACTION
+        free = min(free, max(0, int(PROCESS_FRACTION * total) - reserved))
     return (free + max(0, spare)) / 2**30
 
 
@@ -82,12 +144,13 @@ def make_room(step: str, device_pref: str = "auto") -> str:
     torch = _torch()
     if torch is None:
         return "nada"
+    limit_process(torch)
     need = NEED_GB.get(step, 4.0)
     before = free_gb(torch)
     if before is None or before >= need:
         _last.update(step=step, free=before, action="nada")
         return "nada"
-    release = _release_lyrics if step == "separar" else _release_separation
+    release = _release_lyrics if step == "separar" else _release_separation  # letra y whisper
     released = release()
     _drop(torch)
     after = free_gb(torch)

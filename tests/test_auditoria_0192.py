@@ -451,3 +451,120 @@ def test_queue_file_saved_one_at_a_time(libdir, monkeypatch):
     finally:
         q.shutdown()
         L.close()
+
+
+# ---- 0.20.1: Whisper se salía de la GPU (medido en la RTX 5060) ------------------------------
+class _OOM(RuntimeError):
+    def __init__(self):
+        super().__init__("CUDA out of memory. Tried to allocate 1.00 GiB")
+
+
+def test_whisper_halves_batch_when_gpu_is_full(monkeypatch):
+    from karaoke_app import alignment, gpu_memory
+
+    released = []
+    monkeypatch.setattr(gpu_memory, "release_separation", lambda: released.append(1) or True)
+    t = alignment.WhisperTranscriber.__new__(alignment.WhisperTranscriber)
+    t.device, t.batch_size = "cuda", 8
+    sizes = []
+
+    def pipe(inp, batch_size, **kw):
+        sizes.append(batch_size)
+        if batch_size > 2:
+            raise _OOM()
+        return {"chunks": [{"timestamp": (0.0, 1.0), "text": "hola"}]}
+
+    t.pipe = pipe
+    assert t(np.zeros(16000, np.float32), "es") == [(0.0, 1.0, "hola")]
+    assert sizes == [8, 4, 2] and t.batch_size == 2 and len(released) == 2
+
+
+def test_whisper_other_errors_are_not_retried():
+    from karaoke_app import alignment
+
+    t = alignment.WhisperTranscriber.__new__(alignment.WhisperTranscriber)
+    t.device, t.batch_size = "cuda", 8
+
+    def pipe(inp, batch_size, **kw):
+        raise ValueError("audio roto")
+
+    t.pipe = pipe
+    with pytest.raises(ValueError):
+        t(np.zeros(16000, np.float32))
+
+
+def test_emitter_goes_one_by_one_when_gpu_is_full(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from karaoke_app import gpu_memory
+
+    monkeypatch.setattr(gpu_memory, "release_separation", lambda: True)
+    rng = np.random.default_rng(2)
+    audio = rng.standard_normal(16000 * 95).astype(np.float32)
+    ref, _ = _emitter("cpu", 1)(audio)
+    e = _emitter("cpu", 4)
+    e.device = "cuda"
+    real = e.model.__call__
+
+    def model(x):
+        if x.shape[0] > 1:
+            raise _OOM()
+        return real(x)
+
+    e.model = type("M", (), {"__call__": staticmethod(model)})()
+    orig_to = torch.Tensor.to
+    try:
+        torch.Tensor.to = lambda self, *a, **k: self  # noqa: E731
+        lp, _ = e(audio)
+    finally:
+        torch.Tensor.to = orig_to
+    assert np.allclose(ref, lp, atol=1e-5) and e.batch_size == 1
+
+
+def test_limit_process_caps_pytorch(monkeypatch):
+    from karaoke_app import gpu_memory
+
+    fake = _FakeTorch(6.0)
+    fractions = []
+    fake.cuda.set_per_process_memory_fraction = lambda f: fractions.append(f)
+    monkeypatch.setattr(gpu_memory, "ENABLED", True)
+    monkeypatch.setattr(gpu_memory, "_limited", False)
+    assert gpu_memory.limit_process(fake)
+    assert gpu_memory.limit_process(fake)  # solo una vez
+    assert fractions == [gpu_memory.PROCESS_FRACTION]
+    # Con el límite, lo libre no pasa de la parte permitida
+    fake.cuda.free = 8 * 2**30
+    assert gpu_memory.free_gb(fake) <= gpu_memory.PROCESS_FRACTION * 8 + 1e-6
+    assert gpu_memory.is_oom(_OOM()) and not gpu_memory.is_oom(ValueError("x"))
+
+
+def test_job_retried_once_after_out_of_memory(libdir, monkeypatch):
+    pytest.importorskip("PySide6")
+    from karaoke_app import config, gpu_memory
+    from karaoke_app import library as lib
+    from karaoke_app.jobs import JobQueue
+
+    L = lib.Library()
+    src = libdir / "c.flac"
+    make_song(src)
+    song = L.import_file(src)
+    q = JobQueue(L, config.Settings())
+    calls, cleared = [], []
+    monkeypatch.setattr(gpu_memory, "release_all", lambda: cleared.append(1))
+
+    def flaky(s, force_transcribe=False):
+        calls.append(1)
+        if len(calls) == 1:
+            raise _OOM()
+
+    monkeypatch.setattr(q, "_lyrics", flaky)
+    try:
+        q._do_job("letra", song)
+        assert calls == [1, 1] and cleared == [1]
+        calls.clear()
+        monkeypatch.setattr(q, "_lyrics", lambda s, force_transcribe=False: (calls.append(1), (_ for _ in ()).throw(_OOM())))
+        with pytest.raises(RuntimeError):
+            q._do_job("letra", song)
+        assert len(calls) == 2  # solo un reintento
+    finally:
+        q.shutdown()
+        L.close()

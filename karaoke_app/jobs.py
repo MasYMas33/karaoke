@@ -188,6 +188,25 @@ class JobQueue(QObject):
         if removed:
             self._changed()
 
+    def _do_job(self, kind: str, song: lib.Song) -> None:
+        """Hace un trabajo. 0.20.1: si se queda sin memoria en la GPU, suelta todos los modelos y
+        lo repite una vez (con la GPU limpia cabe; antes Windows lo pasaba a la RAM, lentísimo)."""
+        for attempt in (1, 2):
+            try:
+                if kind == SEPARATE:
+                    self._separate(song)
+                else:
+                    self._lyrics(song, force_transcribe=(kind == TRANSCRIBE))
+                return
+            except Exception as exc:  # noqa: BLE001
+                from . import gpu_memory
+
+                if attempt == 2 or self._is_cancel(exc) or not gpu_memory.is_oom(exc):
+                    raise
+                print(f"GPU: sin memoria en «{kind}»; se sueltan todos los modelos y se repite")
+                gpu_memory.release_all()
+                song = self.library.get(song.id) or song
+
     # ---- pausa mientras se canta (0.19.2) ------------------------------------
     @property
     def paused(self) -> bool:
@@ -338,10 +357,7 @@ class JobQueue(QObject):
                     gpu_memory.make_room("separar" if kind == SEPARATE else "letra", self.settings.device)
                 except Exception:  # noqa: BLE001 - solo es una precaución
                     traceback.print_exc()
-                if kind == SEPARATE:
-                    self._separate(song)
-                else:
-                    self._lyrics(song, force_transcribe=(kind == TRANSCRIBE))
+                self._do_job(kind, song)
                 try:
                     self._learn(kind, song, time.monotonic() - self._job_started)
                 except Exception:  # noqa: BLE001 - el trabajo ya está hecho

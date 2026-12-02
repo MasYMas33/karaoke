@@ -642,10 +642,23 @@ class Wav2Vec2Emitter:
                 _a, _b, ca, cb = windows[i]
                 x = audio[ca:cb]
                 xs.append((x - x.mean()) / (x.std() + 1e-7))
-            with torch.inference_mode():
-                inp = torch.from_numpy(np.stack(xs).astype(np.float32)).to(self.device, self.dtype)
-                logits = self.model(inp).logits.float()
-                lps = torch.log_softmax(logits, dim=-1).cpu().numpy()
+            def run(batch_xs):
+                with torch.inference_mode():
+                    inp = torch.from_numpy(np.stack(batch_xs).astype(np.float32)).to(self.device, self.dtype)
+                    logits = self.model(inp).logits.float()
+                    return list(torch.log_softmax(logits, dim=-1).cpu().numpy())
+
+            try:
+                lps = run(xs)
+            except Exception as exc:  # noqa: BLE001
+                from . import gpu_memory
+
+                # 0.20.1: sin memoria en la GPU: de uno en uno a partir de aquí (mismo resultado)
+                if len(xs) == 1 or not gpu_memory.is_oom(exc):
+                    raise
+                gpu_memory.release_separation()
+                self.batch_size = 1
+                lps = [run([x])[0] for x in xs]
             for lp, i in zip(lps, group):
                 a, b, ca, cb = windows[i]
                 fps = lp.shape[0] / max(1, cb - ca)
@@ -716,13 +729,29 @@ class WhisperTranscriber:
         kwargs = {"task": "transcribe"}
         if language:
             kwargs["language"] = language
-        out = self.pipe(
-            {"raw": audio, "sampling_rate": SAMPLE_RATE},
-            chunk_length_s=30,
-            batch_size=self.batch_size if self.device == "cuda" else 4,
-            return_timestamps=True,
-            generate_kwargs=kwargs,
-        )
+        batch = self.batch_size if self.device == "cuda" else 4
+        while True:
+            try:
+                out = self.pipe(
+                    {"raw": audio, "sampling_rate": SAMPLE_RATE},
+                    chunk_length_s=30,
+                    batch_size=batch,
+                    return_timestamps=True,
+                    generate_kwargs=kwargs,
+                )
+                break
+            except Exception as exc:  # noqa: BLE001
+                # 0.20.1: sin memoria en la GPU (con el límite de gpu_memory da error en vez de
+                # irse a la RAM): se sueltan los modelos de separar y se va con menos trozos a la
+                # vez. Cada trozo se transcribe por separado: el texto sale igual.
+                from . import gpu_memory
+
+                if self.device != "cuda" or batch <= 1 or not gpu_memory.is_oom(exc):
+                    raise
+                gpu_memory.release_separation()
+                batch = max(1, batch // 2)
+                self.batch_size = batch  # la próxima canción empieza ya con este tamaño
+                print(f"Whisper: sin memoria en la GPU; sigue con {batch} trozo(s) a la vez")
         segs = []
         for ch in out.get("chunks", []):
             a, b = ch.get("timestamp") or (None, None)
@@ -735,6 +764,15 @@ class WhisperTranscriber:
 def get_transcriber(device: str, progress=None, cancel_event=None, model: str = "turbo") -> WhisperTranscriber:
     repo = WHISPER_MODELS.get(model, WHISPER_MODEL)
     folder = model_store.download(repo, "Whisper (transcripción)", progress, cancel_event)
+    if device == "cuda":
+        # 0.20.1: medido en la RTX 5060 de 8 GB: Whisper large-v3 con los modelos de separar aún
+        # cargados llenaba la GPU y Windows lo pasaba a la RAM (la letra, de 1 min a más de 20)
+        try:
+            from . import gpu_memory
+
+            gpu_memory.make_room("whisper", device)
+        except Exception:  # noqa: BLE001 - solo es una precaución
+            pass
     return _get_cached(f"whisper:{repo}:{device}", lambda: WhisperTranscriber(folder, device))
 
 
