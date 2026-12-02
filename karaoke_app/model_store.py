@@ -5,6 +5,7 @@ mostrar los megas descargados, cancelar, y no depender de enlaces simbólicos en
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import threading
@@ -107,9 +108,16 @@ def download(repo_id: str, label: str, progress: ProgressFn | None = None,
         except DownloadCancelled:
             tmp.unlink(missing_ok=True)
             raise
-        except (urllib.error.URLError, OSError) as exc:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
             tmp.unlink(missing_ok=True)
             raise RuntimeError(f"Se cortó la descarga de {label}. Vuelve a intentarlo.") from exc
+        # 0.17.2: un archivo cortado sin error de red se daba por bueno y el modelo quedaba
+        # roto para siempre (marcado como «completo»)
+        if size and tmp.stat().st_size != size:
+            got = tmp.stat().st_size
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(f"Se cortó la descarga de {label} ({fmt_size(got)} de {fmt_size(size)}). "
+                               "Vuelve a intentarlo.")
         tmp.replace(target)
     (dest / ".completo").write_text(json.dumps([n for n, _s in files]), encoding="utf-8")
     return dest

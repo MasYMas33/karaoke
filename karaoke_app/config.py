@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -143,16 +145,49 @@ class Settings:
 
     @classmethod
     def load(cls) -> "Settings":
-        try:
-            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-            known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
-            return cls(**known)
-        except (OSError, ValueError, TypeError):
-            return cls()
+        # 0.17.2: si ajustes.json está dañado se usa la copia anterior (antes se perdía todo)
+        for path in (SETTINGS_PATH, SETTINGS_PATH.with_name(SETTINGS_PATH.name + ".bak")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+                return cls(**known)
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+        return cls()
 
     def save(self) -> None:
-        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        SETTINGS_PATH.write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False), encoding="utf-8")
+        """Guarda los ajustes sin dejar nunca el archivo a medias.
+
+        La ventana y el hilo de la cola (tiempo estimado) guardan a la vez: antes podían mezclar
+        lo que escribían y, al abrir la app otra vez, todos los ajustes volvían a los de serie.
+        """
+        text = json.dumps(asdict(self), indent=2, ensure_ascii=False)
+        with _save_lock:
+            SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = SETTINGS_PATH.with_name(SETTINGS_PATH.name + ".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            if SETTINGS_PATH.exists():
+                try:
+                    bak = SETTINGS_PATH.with_name(SETTINGS_PATH.name + ".bak")
+                    bak.write_bytes(SETTINGS_PATH.read_bytes())
+                except OSError:
+                    pass
+            _replace(tmp, SETTINGS_PATH)
+
+
+_save_lock = threading.Lock()
+
+
+def _replace(src: Path, dst: Path, tries: int = 5) -> None:
+    """os.replace con reintentos: en Windows falla si el antivirus o OneDrive tiene el archivo abierto."""
+    for i in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.05 * (i + 1))
 
 
 def ensure_dirs() -> None:
