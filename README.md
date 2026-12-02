@@ -188,6 +188,12 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 - **Si la letra rápida queda dudosa (0.17.1)**: si encaja con la voz menos del 60 % (`alignment.AUDIO_MATCH_SURE`), se repasa con Whisper, que es más lento; la app avisa en la barra de abajo de cuánto tardará de más, y al final se queda la versión que mejor encaje de las dos.
 - `herramientas/medir_letra.py`: banco de pruebas que compara la 0.16 con la 0.17 en el PC, con canciones de JamendoLyrics (tiempos medidos a mano) y con una carpeta de canciones propias.
 
+### Informes de errores con Sentry (0.18)
+- Si la app falla (un error en la ventana, en un hilo o al separar/sincronizar una canción) se manda un informe a Sentry con el punto exacto del código donde falló, la versión, Windows y la tarjeta gráfica.
+- Los cierres de golpe (fallos dentro de CUDA, del audio o de Qt) se detectan al volver a abrir la app: el registro guarda la marca «Karaoke IA cerrada» al salir bien; si falta y hay volcado de faulthandler, se manda ese volcado como «Cierre inesperado».
+- Privacidad: antes de salir del ordenador se cambian la carpeta del usuario, su nombre, el nombre del equipo y las carpetas de música por marcadores («<usuario>», «<equipo>», «<carpeta de música>»…). No se mandan variables del programa ni la IP.
+- Se apaga en **Ajustes → Actualizaciones y errores**, donde también hay un botón para enviar un informe de prueba. Para desarrollar sin enviar nada: variable de entorno `KARAOKE_SENTRY_DSN` vacía.
+
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
 

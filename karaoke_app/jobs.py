@@ -11,7 +11,7 @@ import traceback
 
 from PySide6.QtCore import QObject, Signal
 
-from . import config
+from . import config, error_reports
 from . import library as lib
 from .config import Settings
 from .separation import Cancelled, separate
@@ -297,6 +297,8 @@ class JobQueue(QObject):
                 else:
                     msg = ENGINE_MISSING if isinstance(exc, ImportError) else str(exc)
                     traceback.print_exc()
+                    if not isinstance(exc, ImportError):  # sin motor de IA no es un fallo de la app
+                        error_reports.capture_job_error(exc, kind)
                     if kind == SEPARATE:
                         self.library.set_status(song_id, lib.ERROR, msg)
                     else:

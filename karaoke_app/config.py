@@ -139,6 +139,8 @@ class Settings:
     profiles_auto: bool = True    # crear un perfil para cada nombre nuevo que se apunte
     profile_keys: bool = True     # aplicar el tono preferido de quien canta
     lyrics_style: dict = field(default_factory=dict)  # ver lyric_style.LyricStyle
+    # Informes de errores (0.18.0): mandar fallos y cierres inesperados a Sentry, sin datos personales
+    error_reports: bool = True
     # Para el tiempo estimado: segundos de trabajo por segundo de canción (se ajustan solos)
     rate_separate: float = 0.35
     rate_lyrics: float = 0.15

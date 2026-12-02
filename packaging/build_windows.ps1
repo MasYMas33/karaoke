@@ -50,7 +50,7 @@ Set-Content -Path (Join-Path $Dist "instalado.txt") -Value "Instalado con el ins
 
 # 6. Comprobación: la app importa sin errores (sin PyTorch todavía)
 Push-Location $Dist
-& $py -c "import importlib.util as u, karaoke_app.app, karaoke_app.separation, karaoke_app.engine_setup, karaoke_app.alignment, karaoke_app.lyrics_search, karaoke_app.transform, karaoke_app.video, karaoke_app.party, karaoke_app.bgm, karaoke_app.ui.party_panel, karaoke_app.profiles, karaoke_app.ui.profiles_dialog, karaoke_app.ui.lyrics_style_dialog, segno, transformers, pedalboard, av; assert __import__('pathlib').Path(karaoke_app.party.PAGE_FILE).exists(); assert u.find_spec('julius') and u.find_spec('demucs.apply'); print('Importaciones OK')"
+& $py -c "import importlib.util as u, karaoke_app.app, karaoke_app.separation, karaoke_app.engine_setup, karaoke_app.alignment, karaoke_app.lyrics_search, karaoke_app.transform, karaoke_app.video, karaoke_app.party, karaoke_app.bgm, karaoke_app.ui.party_panel, karaoke_app.profiles, karaoke_app.ui.profiles_dialog, karaoke_app.ui.lyrics_style_dialog, segno, transformers, pedalboard, av, sentry_sdk, karaoke_app.error_reports; assert __import__('pathlib').Path(karaoke_app.party.PAGE_FILE).exists(); assert u.find_spec('julius') and u.find_spec('demucs.apply'); print('Importaciones OK')"
 $code = $LASTEXITCODE
 Pop-Location
 if ($code -ne 0) { throw "La app no importa correctamente" }

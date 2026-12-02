@@ -30,3 +30,5 @@ onnxruntime
 transformers>=4.56
 # Modo fiesta: código QR (sin dependencias)
 segno>=1.6
+# Informes de errores (0.18.0)
+sentry-sdk>=2.20,<3
