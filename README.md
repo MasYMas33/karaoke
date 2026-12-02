@@ -194,6 +194,13 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 - Privacidad: antes de salir del ordenador se cambian la carpeta del usuario, su nombre, el nombre del equipo y las carpetas de música por marcadores («<usuario>», «<equipo>», «<carpeta de música>»…). No se mandan variables del programa ni la IP.
 - Se apaga en **Ajustes → Actualizaciones y errores**, donde también hay un botón para enviar un informe de prueba. Para desarrollar sin enviar nada: variable de entorno `KARAOKE_SENTRY_DSN` vacía.
 
+### Modo fiesta sin wifi y privado (0.19)
+- Los invitados se apuntan desde el móvil **sin conectarse a la wifi de casa**: con datos o con cualquier wifi. **Ajustes → Modo fiesta → «Entrar por internet»** (encendido por defecto).
+- Cómo: la app lanza `cloudflared` (va dentro del instalador, carpeta `herramientas`) y abre un túnel gratuito de Cloudflare (trycloudflare.com), sin cuenta, sin dominio y sin abrir puertos del router. La conexión es https y la dirección es nueva y al azar en cada fiesta. Si el túnel se cae, se vuelve a abrir solo y el QR se actualiza. Si no hay internet, el QR sigue llevando la dirección de la wifi.
+- Privacidad: la página solo responde en `/<código-secreto>/`, un código de 128 bits al azar que va dentro del QR, es nuevo cada vez que se enciende la fiesta y caduca a las 12 h (se cambia en Ajustes; al caducar sale otro en la tele). Sin el código, cualquier dirección contesta «este enlace no vale» y no se sabe ni que hay un karaoke. El código no se escribe en ningún texto de la pantalla, solo va en el QR. Botón **«Cambiar el código ahora»** si el enlace se ha compartido fuera de la fiesta.
+- Además: se pide a los buscadores que no indexen nada (`robots.txt`, `X-Robots-Tag`, `noindex`), la página no se puede meter en otras webs, no se guarda registro de quién entra, y cada móvil tiene un límite de peticiones por minuto. No se pide ningún dato: solo el nombre con el que se apunta cada uno. Cloudflare transporta la conexión (como cualquier proveedor de internet).
+- Por internet no hace falta tocar el firewall de Windows (la conexión sale del equipo); el aviso del firewall solo aparece si se usa solo la wifi.
+
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
 

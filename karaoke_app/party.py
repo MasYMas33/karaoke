@@ -7,9 +7,16 @@ biblioteca y se apunta a la cola de turnos con su nombre, sin instalar nada.
 El servidor corre en su propio hilo y nunca toca la ventana ni la lista de turnos directamente:
 la ventana le publica una «foto» de la biblioteca y de los turnos (`PartyState.publish`) y
 recoge las peticiones de los móviles en cada vuelta del temporizador (`PartyState.take_requests`).
+
+Privacidad (0.19): la página solo responde en /<código-secreto>/, un código al azar que se crea
+cada vez que se enciende la fiesta, que va dentro del QR y que caduca a las pocas horas. Sin el
+código, cualquier dirección contesta «no encontrado» (no se sabe ni que hay un karaoke). Además
+se pide a los buscadores que no guarden nada, no se registra quién entra y cada móvil tiene un
+límite de peticiones por minuto. Ver también `tunnel.py` (entrar sin la wifi de casa).
 """
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import json
 import os
@@ -31,6 +38,11 @@ MAX_NAME = 24          # caracteres del nombre de quien canta
 MAX_RESULTS = 60       # canciones por búsqueda
 MAX_SINGERS = 30      # cantantes que se ofrecen en el móvil para elegir con un toque (0.13)
 FIREWALL_RULE = "Karaoke IA - modo fiesta"
+DEFAULT_HOURS = 12     # horas que vale el código del QR
+TOKEN_BYTES = 16       # 128 bits al azar: imposible de adivinar
+RATE_WINDOW = 60.0     # segundos
+RATE_ALL = 300         # peticiones por minuto y móvil (la página consulta cada 4 s)
+RATE_POST = 30         # apuntarse / quitar por minuto y móvil
 PAGE_FILE = Path(__file__).with_name("party_page.html")
 
 
@@ -175,23 +187,65 @@ class PartyState:
 
 
 # ---- servidor -----------------------------------------------------------------
+GONE_PAGE = """<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow">
+<title>Karaoke</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#14121c;
+color:#f4f2fa;font:17px/1.5 system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box}</style>
+</head><body><p>Este enlace no vale o ya ha caducado.<br>Escanea el código QR de la pantalla del karaoke.</p>
+</body></html>""".encode("utf-8")
+
+SECURITY_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Robots-Tag": "noindex, nofollow, noarchive, nosnippet",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                                "connect-src 'self'; img-src 'self' data:; base-uri 'none'; "
+                                "form-action 'none'; frame-ancestors 'none'"),
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+
+
+class RateLimiter:
+    """Cuántas peticiones hace cada móvil por minuto (solo en memoria, se olvida en un minuto)."""
+
+    def __init__(self, window: float = RATE_WINDOW):
+        self.window = window
+        self._hits: dict[tuple[str, str], list[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, who: str, kind: str, limit: int, now: float | None = None) -> bool:
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            if len(self._hits) > 5000:  # que no crezca sin fin
+                self._hits = {k: v for k, v in self._hits.items() if v and v[-1] > now - self.window}
+            hits = [t for t in self._hits.get((who, kind), ()) if t > now - self.window]
+            ok = len(hits) < limit
+            if ok:
+                hits.append(now)
+            self._hits[(who, kind)] = hits
+            return ok
+
+
 class _Handler(BaseHTTPRequestHandler):
-    server_version = "KaraokeIA"
+    server_version = "Servidor"
     sys_version = ""
     state: PartyState = None  # se rellena en PartyServer
     page: bytes = b""
+    owner: "PartyServer" = None
+    limiter: RateLimiter = None
 
-    def log_message(self, *_args):  # sin mensajes en la consola
+    def log_message(self, *_args):  # sin registro de quién entra
         pass
 
     # -- respuestas --
-    def _send(self, code: int, body: bytes, ctype: str) -> None:
+    def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        for k, v in {**SECURITY_HEADERS, **(extra or {})}.items():
+            self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -199,31 +253,71 @@ class _Handler(BaseHTTPRequestHandler):
     def _json(self, data, code: int = 200) -> None:
         self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
+    def _gone(self) -> None:
+        self._send(404, GONE_PAGE, "text/html; charset=utf-8")
+
     def _guest(self, params: dict | None = None) -> str:
         g = (params or {}).get("invitado") or self.headers.get("X-Invitado", "")
         g = "".join(c for c in str(g) if c.isalnum())[:40]
         return g
+
+    def _client(self) -> str:
+        """Quién pide: la IP del móvil (por el túnel llega en Cf-Connecting-Ip). Solo para el límite."""
+        ip = self.client_address[0] if self.client_address else ""
+        if ip in ("127.0.0.1", "::1"):
+            ip = self.headers.get("Cf-Connecting-Ip", "") or ip
+        return ip[:64]
+
+    def _route(self) -> tuple[str, dict] | None:
+        """Ruta dentro de /<código>/ (o None si el código no vale). Responde ella misma si hace falta."""
+        url = urlparse(self.path)
+        if url.path == "/robots.txt":
+            self._send(200, b"User-agent: *\nDisallow: /\n", "text/plain; charset=utf-8")
+            return None
+        parts = url.path.lstrip("/").split("/", 1)
+        if not self.owner.token_ok(parts[0]):
+            if not self.limiter.allow(self._client(), "mal", 60):
+                self._json({"error": "Demasiadas peticiones"}, 429)
+            else:
+                self._gone()
+            return None
+        if not self.limiter.allow(self._client(), "todo", RATE_ALL):
+            self._json({"ok": False, "mensaje": "Vas muy rápido. Espera un momento."}, 429)
+            return None
+        if len(parts) == 1:  # /<código> → /<código>/ (la página pide la API con rutas relativas)
+            self._send(301, b"", "text/plain", {"Location": f"/{parts[0]}/"})
+            return None
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        return "/" + parts[1], q
 
     # -- rutas --
     def do_HEAD(self):
         self.do_GET()
 
     def do_GET(self):
-        url = urlparse(self.path)
-        q = {k: v[0] for k, v in parse_qs(url.query).items()}
-        if url.path in ("/", "/index.html"):
+        r = self._route()
+        if r is None:
+            return
+        path, q = r
+        if path in ("/", "/index.html"):
             self._send(200, self.page, "text/html; charset=utf-8")
-        elif url.path == "/api/buscar":
+        elif path == "/api/buscar":
             self._json({"canciones": self.state.search(q.get("q", "")[:80])})
-        elif url.path == "/api/estado":
+        elif path == "/api/estado":
             self._json(self.state.status(self._guest(q)))
-        elif url.path == "/favicon.ico":
+        elif path == "/favicon.ico":
             self._send(204, b"", "image/x-icon")
         else:
             self._json({"error": "No encontrado"}, 404)
 
     def do_POST(self):
-        url = urlparse(self.path)
+        r = self._route()
+        if r is None:
+            return
+        path, _q = r
+        if not self.limiter.allow(self._client(), "post", RATE_POST):
+            self._json({"ok": False, "mensaje": "Vas muy rápido. Espera un momento."}, 429)
+            return
         try:
             n = int(self.headers.get("Content-Length") or 0)
             if n > 4096:
@@ -238,13 +332,13 @@ class _Handler(BaseHTTPRequestHandler):
         if not guest:
             self._json({"ok": False, "mensaje": "Recarga la página e inténtalo otra vez."}, 400)
             return
-        if url.path == "/api/apuntarse":
+        if path == "/api/apuntarse":
             try:
                 song_id = int(data.get("cancion", 0))
             except (TypeError, ValueError):
                 song_id = 0
             ok, msg = self.state.request_add(guest, str(data.get("nombre", "")), song_id)
-        elif url.path == "/api/quitar":
+        elif path == "/api/quitar":
             ok, msg = self.state.request_remove(guest, str(data.get("turno", ""))[:40])
         else:
             self._json({"error": "No encontrado"}, 404)
@@ -255,13 +349,36 @@ class _Handler(BaseHTTPRequestHandler):
 class PartyServer:
     """Servidor web del modo fiesta (en su propio hilo)."""
 
-    def __init__(self, state: PartyState, port: int = DEFAULT_PORT, host: str = "0.0.0.0"):
+    def __init__(self, state: PartyState, port: int = DEFAULT_PORT, host: str = "0.0.0.0",
+                 hours: float = DEFAULT_HOURS):
         self.state = state
         self.port = port
         self.host = host
+        self.hours = float(hours)
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.error = ""
+        self.token = ""
+        self.expires_at = 0.0  # time.time() en que caduca el código
+        self.new_token()
+
+    # -- código secreto del QR --
+    def new_token(self, hours: float | None = None) -> str:
+        """Código nuevo: los móviles con el anterior dejan de entrar (tienen que volver a escanear)."""
+        if hours is not None:
+            self.hours = float(hours)
+        self.token = secrets.token_urlsafe(TOKEN_BYTES)
+        self.expires_at = time.time() + self.hours * 3600 if self.hours > 0 else 0.0
+        return self.token
+
+    @property
+    def expired(self) -> bool:
+        return bool(self.expires_at) and time.time() >= self.expires_at
+
+    def token_ok(self, token: str) -> bool:
+        if not self.token or self.expired:
+            return False
+        return hmac.compare_digest(token.encode("utf-8", "replace"), self.token.encode("utf-8"))
 
     @property
     def running(self) -> bool:
@@ -272,7 +389,8 @@ class PartyServer:
         if self._httpd is not None:
             return True
         page = PAGE_FILE.read_bytes()
-        handler = type("PartyHandler", (_Handler,), {"state": self.state, "page": page})
+        handler = type("PartyHandler", (_Handler,), {"state": self.state, "page": page, "owner": self,
+                                                      "limiter": RateLimiter()})
         last = None
         for port in range(self.port, self.port + 10):
             try:
@@ -297,7 +415,12 @@ class PartyServer:
         self._thread = None
 
     def url(self, ip: str | None = None) -> str:
-        return f"http://{ip or lan_ip()}:{self.port}/"
+        """Dirección en la red de casa, con el código secreto."""
+        return f"http://{ip or lan_ip()}:{self.port}/{self.token}/"
+
+    def public_url(self, base: str) -> str:
+        """Dirección por internet (la del túnel), con el código secreto."""
+        return f"{base.rstrip('/')}/{self.token}/"
 
 
 # ---- red ------------------------------------------------------------------------
@@ -335,6 +458,12 @@ def lan_ips() -> list[str]:
 def lan_ip() -> str:
     ips = lan_ips()
     return ips[0] if ips else "127.0.0.1"
+
+
+def url_without_token(url: str) -> str:
+    """La dirección para enseñar en pantalla, sin el código secreto (ese solo va en el QR)."""
+    u = urlparse(url or "")
+    return u.netloc or url
 
 
 def new_uid() -> str:

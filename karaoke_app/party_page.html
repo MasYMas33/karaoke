@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14121c">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
 <title>Karaoke IA · Apúntate</title>
 <style>
   :root {
@@ -166,10 +168,23 @@ function empty(list, text) {
   list.replaceChildren(li);
 }
 
+let gone = false;
+function expired() {
+  if (gone) return;
+  gone = true;
+  document.body.innerHTML = '<p style="text-align:center;padding:40px 8px">Este enlace ya ha caducado.<br>' +
+    'Escanea otra vez el código QR de la pantalla del karaoke.</p>';
+}
+
 async function api(path, body) {
   const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" },
                         body: JSON.stringify(Object.assign({ invitado: guest }, body)) } : {};
+  // Rutas relativas: la página vive en /<código-del-QR>/ y la API cuelga de ahí
   const r = await fetch(path, opts);
+  if (r.status === 404 && !(r.headers.get("Content-Type") || "").includes("json")) {
+    expired();
+    throw new Error("caducado");
+  }
   return r.json();
 }
 
@@ -180,7 +195,7 @@ async function search() {
   if (q === lastQuery) return;
   lastQuery = q;
   try {
-    const data = await api("/api/buscar?q=" + encodeURIComponent(q));
+    const data = await api("api/buscar?q=" + encodeURIComponent(q));
     if (q !== lastQuery) return;
     const list = $("results");
     if (!data.canciones.length) {
@@ -197,7 +212,7 @@ async function search() {
       return row(s.titulo, [s.artista, fmt(s.duracion)].filter(Boolean).join(" · "), b);
     }));
   } catch (e) {
-    toast("No se puede conectar con el karaoke. ¿Sigues en la misma wifi?", false);
+    toast("No se puede conectar con el karaoke. Comprueba que tienes internet.", false);
     lastQuery = null;
   }
 }
@@ -212,7 +227,7 @@ async function signUp(song, button) {
   }
   button.disabled = true;
   try {
-    const r = await api("/api/apuntarse", { nombre: name, cancion: song.id });
+    const r = await api("api/apuntarse", { nombre: name, cancion: song.id });
     toast(r.mensaje, r.ok);
     if (r.ok) refresh();
   } catch (e) {
@@ -225,7 +240,7 @@ async function signUp(song, button) {
 // ---- cola ----
 async function removeTurn(uid) {
   try {
-    const r = await api("/api/quitar", { turno: uid });
+    const r = await api("api/quitar", { turno: uid });
     toast(r.mensaje, r.ok);
     refresh();
   } catch (e) {
@@ -236,7 +251,7 @@ async function removeTurn(uid) {
 async function refresh() {
   let data;
   try {
-    data = await api("/api/estado?invitado=" + guest);
+    data = await api("api/estado?invitado=" + guest);
   } catch (e) { return; }
   const now = data.ahora;
   $("nowText").textContent = now ? (now.cantante ? who(now.cantante, now.avatar) + " · " : "") + now.cancion

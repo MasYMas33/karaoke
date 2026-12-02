@@ -41,7 +41,7 @@ def server():
                        party.CatalogSong(3, "Otra", "", 10)])
     srv = party.PartyServer(state, port=18765, host="127.0.0.1")
     assert srv.start()
-    yield srv, state, f"http://127.0.0.1:{srv.port}"
+    yield srv, state, f"http://127.0.0.1:{srv.port}/{srv.token}"
     srv.stop()
 
 
@@ -298,17 +298,17 @@ def test_main_window_party_flow(libdir, monkeypatch, tmp_path):
     song = _ready_song(L, libdir)
     other = _ready_song(L, libdir, "Beto - Dos.flac", original=1.5)
     L.import_file(make_song(libdir / "Sin analizar.flac", seconds=1.0))  # no sale en el móvil
-    settings = config.Settings(party_port=18800, bgm_enabled=False)
+    settings = config.Settings(party_port=18800, bgm_enabled=False, party_remote=False)
     jobs = JobQueue(L, settings)
     w = mw.MainWindow(L, settings, jobs)
     monkeypatch.setattr(w.player, "play", lambda: setattr(w.player, "playing", True))
     w.show()
     w.set_party(True, ask_firewall=False)
     assert w.party_running() and settings.party_enabled
-    base = f"http://127.0.0.1:{w.party_server.port}"
+    base = f"http://127.0.0.1:{w.party_server.port}/{w.party_server.token}"
     _, _, body = _get(base + "/api/buscar?q=")
     assert sorted(s["id"] for s in json.loads(body)["canciones"]) == sorted([song.id, other.id])
-    assert w.party_box.btn.isChecked() and w.party_server.url() in w.party_box.info.text()
+    assert w.party_box.btn.isChecked() and "wifi" in w.party_box.info.text()
 
     code, r = _post(base + "/api/apuntarse", {"invitado": "m1", "nombre": "Lucía", "cancion": other.id})
     assert code == 200
@@ -323,7 +323,7 @@ def test_main_window_party_flow(libdir, monkeypatch, tmp_path):
     w.open_karaoke()
     k = w.karaoke
     k.tick()
-    assert k.canvas.party_qr is not None and k.canvas.party_url.endswith(f":{w.party_server.port}/")
+    assert k.canvas.party_qr is not None and k.canvas.party_url.endswith(f":{w.party_server.port}/{w.party_server.token}/")
     assert k.canvas.upcoming[0][0] == "Lucía"
     img = k.canvas.grab().toImage()
     assert not img.isNull()

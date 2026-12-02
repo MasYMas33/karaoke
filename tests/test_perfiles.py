@@ -284,7 +284,7 @@ def test_ventana_perfiles_movil_tono_e_historial(libdir, monkeypatch):
     app = QApplication.instance() or QApplication([])
     L = Library()
     song = _ready_song(L, libdir)
-    settings = config.Settings(party_port=18840, bgm_enabled=False)
+    settings = config.Settings(party_port=18840, bgm_enabled=False, party_remote=False)
     w = mw.MainWindow(L, settings, JobQueue(L, settings))
     monkeypatch.setattr(w.player, "play", lambda: setattr(w.player, "playing", True))
     lucia = w.profiles.create("Lucía", avatar="🦄")
@@ -293,7 +293,7 @@ def test_ventana_perfiles_movil_tono_e_historial(libdir, monkeypatch):
 
     # Desde el móvil se escribe «lucia»: queda apuntada como «Lucía» y el móvil se enlaza
     w.set_party(True, ask_firewall=False)
-    base = f"http://127.0.0.1:{w.party_server.port}"
+    base = f"http://127.0.0.1:{w.party_server.port}/{w.party_server.token}"
     req = urllib.request.Request(base + "/api/apuntarse", method="POST",
                                  data=json.dumps({"invitado": "m1", "nombre": "lucia",
                                                   "cancion": song.id}).encode(),
