@@ -197,9 +197,17 @@ def setup_console_log() -> Path:
 
 
 def main() -> int:
+    app = QApplication(sys.argv)
+    # 0.19.2: si la app ya está abierta, se pone delante y esta se cierra (antes de tocar el
+    # registro o la cola)
+    from . import single_instance
+
+    instance_name = single_instance.server_name(config.LIBRARY_DIR)
+    if single_instance.tell_running(instance_name):
+        return 0
+    instance = single_instance.InstanceServer(instance_name)
     setup_console_log()
     config.activate_engine_path()
-    app = QApplication(sys.argv)
     app.setApplicationName("Karaoke IA")
     app.setStyle("Fusion")
     app.setPalette(dark_palette())
@@ -218,6 +226,7 @@ def main() -> int:
         jobs.restore()  # retomar la cola que quedó pendiente al cerrar
     window = MainWindow(library, settings, jobs)
     window.show()
+    instance.show_requested.connect(lambda: single_instance.bring_to_front(window))
     if not engine_installed():
         QTimer.singleShot(400, window.offer_engine_install)
     elif config.INSTALLED:

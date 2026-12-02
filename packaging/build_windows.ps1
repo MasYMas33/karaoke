@@ -29,9 +29,11 @@ $py = Join-Path $Runtime "python.exe"
 Invoke-WebRequest "https://bootstrap.pypa.io/get-pip.py" -OutFile (Join-Path $Build "get-pip.py")
 & $py (Join-Path $Build "get-pip.py") --no-warn-script-location
 if ($LASTEXITCODE -ne 0) { throw "get-pip falló" }
-& $py -m pip install --no-warn-script-location -r (Join-Path $PSScriptRoot "requirements-bundle.txt")
+# 0.19.2: con -c constraints.txt cada librería va con la versión exacta probada
+$Constraints = Join-Path $PSScriptRoot "constraints.txt"
+& $py -m pip install --no-warn-script-location -r (Join-Path $PSScriptRoot "requirements-bundle.txt") -c $Constraints
 if ($LASTEXITCODE -ne 0) { throw "pip install falló" }
-& $py -m pip install --no-warn-script-location --no-deps -r (Join-Path $PSScriptRoot "requirements-nodeps.txt")
+& $py -m pip install --no-warn-script-location --no-deps -r (Join-Path $PSScriptRoot "requirements-nodeps.txt") -c $Constraints
 if ($LASTEXITCODE -ne 0) { throw "pip install (sin dependencias) falló" }
 
 # 4. Librerías de Visual C++ que necesita PyTorch (despliegue local permitido por Microsoft)

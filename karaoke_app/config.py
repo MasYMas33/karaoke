@@ -120,6 +120,7 @@ class Settings:
     video_folder: str = ""          # carpeta con vídeos de fondo (se ponen en bucle, al azar)
     video_dim: float = 0.45         # cuánto se oscurece el vídeo para que se lea la letra (0..0.8)
     auto_lyrics: bool = True      # al terminar de separar, buscar y sincronizar la letra
+    pause_while_singing: bool = True  # 0.19.2: la cola no analiza con la pantalla de karaoke abierta
     search_online: bool = True    # buscar la letra en LRCLIB / lyrics.ovh
     auto_transcribe: bool = True  # si no aparece, transcribirla de la voz con Whisper
     verify_lyrics: bool = True    # comprobar la letra contra lo que se canta y elegir la que cuadra

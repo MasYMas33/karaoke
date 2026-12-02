@@ -208,6 +208,14 @@ Organizada como las apps de karaoke conocidas (KaraFun, Singa):
 - **Contraste**: el rosa de los botones principales (Reproducir, Añadir a la cola…) es un poco más oscuro para que el texto blanco se lea bien (4,8:1).
 - **Página del móvil**: pestañas Buscar/Cola con flechas, la cola ya no le quita el foco a «Quitar» cada 4 segundos, se anuncia cuántas canciones encuentra la búsqueda, y los campos y el rosa de los botones tienen más contraste.
 
+### Pendientes de la auditoría (0.19.2)
+- **Memoria de la GPU**: antes de cada trabajo se mira cuánta memoria queda en la tarjeta. Si no llega, se sueltan los modelos del otro paso (los de la letra antes de separar, y al revés), para que Windows no los pase a la RAM y todo vaya lento. `herramientas/medir_vram.py` mide en el portátil si hace falta.
+- **Pausa mientras se canta** (Ajustes > Separación, activado): con la pantalla de karaoke abierta la cola espera; una letra a medias se para y vuelve la primera a la cola. Así analizar no provoca cortes en el sonido.
+- **Correcciones a mano**: las palabras que corriges en el editor de tiempos se respetan al «Volver a sincronizar la letra» (si el texto no ha cambiado).
+- **Una sola ventana**: abrir la app otra vez trae al frente la que ya está abierta.
+- **Más fluida**: un cambio de estado de una canción actualiza solo su fila de la tabla; el alineado de la letra pasa la voz a la GPU en grupos de 4 trozos.
+- **Instalador con versiones fijas** (`packaging/constraints.txt`): un instalador nuevo no puede traer otra versión de una librería sin cambiarla a mano.
+
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
 

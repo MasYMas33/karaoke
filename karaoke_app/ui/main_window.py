@@ -808,6 +808,47 @@ class MainWindow(QMainWindow):
         self._update_mark_bar()
         self._update_detail()
 
+    def refresh_song(self, song: lib.Song) -> bool:
+        """0.19.2: actualiza solo la fila de una canción (antes cada cambio de estado rehacía la
+        tabla entera y, con muchas canciones, la ventana se trababa). Devuelve False si hace falta
+        rehacerla: la canción entra o sale de esta vista, o no está en la tabla."""
+        if not getattr(self, "library_view", ""):
+            return False
+        row = next((r for r in range(self.table.rowCount())
+                    if self.table.item(r, 0) is not None and self.table.item(r, 0).data(Qt.UserRole) == song.id),
+                   None)
+        if self.search.text().strip():
+            return False  # la búsqueda mira también la letra, que puede acabar de cambiar
+        passes = self._passes_filter(song)
+        if row is None and not passes:
+            # No estaba ni entra en lo que se ve: solo pueden cambiar los contadores del menú
+            if self.party_running():
+                return False
+            everything = self.library.all_songs()
+            ready_n = sum(1 for s in everything if self._is_analyzed(s))
+            todo_n = len(everything) - ready_n
+            self.nav_todo.setText(f"Por analizar   {todo_n}" if todo_n else "Por analizar")
+            self.nav_ready.setText(f"Analizadas   {ready_n}" if ready_n else "Analizadas")
+            return True
+        if row is None or not passes:
+            return False
+        self.table.blockSignals(True)
+        sorting = self.table.isSortingEnabled()
+        self.table.setSortingEnabled(False)  # que la fila no cambie de sitio a medio actualizar
+        for col, value in ((3, self._status_text(song)), (4, self._lyrics_text(song))):
+            item = self.table.item(row, col)
+            item.setText(value)
+            color = self._state_color(song, col)
+            item.setForeground(QColor(color) if color else self.table.palette().text().color())
+            tip = song.error if col == 3 and song.status == lib.ERROR else (
+                song.lyrics_error if col == 4 and song.lyrics_error else "")
+            item.setToolTip(tip)
+        self.table.setSortingEnabled(sorting)
+        self.table.blockSignals(False)
+        self._update_mark_bar()
+        self._update_detail()
+        return True
+
     @staticmethod
     def _state_color(song: lib.Song, col: int) -> str:
         """Colores de estado como en las apps de karaoke: verde listo, rosa en marcha, rojo error."""
@@ -1657,9 +1698,24 @@ class MainWindow(QMainWindow):
         if not self.player.tracks and self.current_song is not None:
             self._load_current()
         self.karaoke.open()
+        self.update_queue_pause()
 
     def _karaoke_closed(self) -> None:
+        self.update_queue_pause(closing=True)
         self.activateWindow()
+
+    def update_queue_pause(self, closing: bool = False) -> None:
+        """0.19.2: con la pantalla de karaoke abierta la cola espera (si está así en Ajustes), para
+        que analizar canciones no provoque cortes en el sonido mientras se canta."""
+        singing = not closing and self.karaoke is not None and self.karaoke.isVisible()
+        if singing and getattr(self.settings, "pause_while_singing", True):
+            if not self.jobs.paused:
+                self.jobs.pause()
+                if self.jobs.pending_jobs() or self.jobs.current_job:
+                    self.statusBar().showMessage(
+                        "Análisis en pausa mientras se canta: sigue al cerrar la pantalla de karaoke.", 8000)
+        elif self.jobs.paused:
+            self.jobs.resume()
 
     def play_song(self, song_id: int, singer: str = "") -> bool:
         """Carga una canción (aunque no sea la elegida en la biblioteca) y empieza desde el principio."""
@@ -2057,12 +2113,13 @@ class MainWindow(QMainWindow):
                 and song and "original" in self.player.tracks and song.has_stems()):
             self._unload()  # recargar con las pistas nuevas
         self.lyrics_version += 1
-        self.refresh()
+        if song is None or not self.refresh_song(song):
+            self.refresh()
         self.turns_panel.refresh()
 
     def _queue_changed(self) -> None:
         n = len(self.jobs.pending_songs()) + (1 if self.jobs.current_job else 0)
-        self.btn_side_queue.setText(f"Cola · {n}" if n else "Cola")
+        self.btn_side_queue.setText((f"Cola · {n}" if n else "Cola") + (" (en pausa)" if n and self.jobs.paused else ""))
         # Actualizar la posición en cola de la columna Pistas sin reconstruir la tabla
         for row in range(self.table.rowCount()):
             item = self.table.item(row, 3)

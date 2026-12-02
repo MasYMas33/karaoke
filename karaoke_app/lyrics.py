@@ -59,6 +59,7 @@ class Word:
     start: float | None = None
     end: float | None = None
     score: float | None = None  # confianza del alineado (0..1); None = puesto a mano o sin dato
+    manual: bool = False  # 0.19.2: tiempos corregidos a mano en el editor (se respetan al re-sincronizar)
 
 
 @dataclass
@@ -157,7 +158,7 @@ class Lyrics:
     def from_dict(cls, data: dict) -> "Lyrics":
         lines = []
         for ld in data.get("lines", []):
-            words = [Word(w.get("text", ""), w.get("start"), w.get("end"), w.get("score"))
+            words = [Word(w.get("text", ""), w.get("start"), w.get("end"), w.get("score"), bool(w.get("manual")))
                      for w in ld.get("words", [])]
             lines.append(Line(ld.get("text", ""), words, ld.get("start"), ld.get("end"), bool(ld.get("stanza"))))
         return cls(lines, data.get("language", ""), data.get("source", ""), data.get("match"))

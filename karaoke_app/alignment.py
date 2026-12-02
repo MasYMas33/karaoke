@@ -606,6 +606,11 @@ class Wav2Vec2Emitter:
         self.dtype = dtype
         self.vocab = Vocab.from_file(Path(folder) / "vocab.json")
 
+    # 0.19.2: trozos que van juntos a la GPU. Solo se juntan trozos de la misma longitud (todos
+    # menos el primero y el último), así que no hace falta relleno y cada trozo da lo mismo que
+    # solo: el modelo normaliza cada audio por separado.
+    batch_size = 4
+
     def __call__(self, audio: np.ndarray, progress=None, check_cancel=None,
                  chunk_s: float = 20.0, context_s: float = 1.0) -> tuple[np.ndarray, float]:
         """Devuelve (log_probs [frames, vocab], segundos por frame)."""
@@ -613,25 +618,43 @@ class Wav2Vec2Emitter:
 
         n = len(audio)
         chunk, ctx = int(chunk_s * SAMPLE_RATE), int(context_s * SAMPLE_RATE)
-        pieces = []
         starts = list(range(0, max(n, 1), chunk))
-        for i, a in enumerate(starts):
+        windows = []  # (a, b, ca, cb) por trozo
+        for a in starts:
+            b = min(n, a + chunk)
+            windows.append((a, b, max(0, a - ctx), min(n, b + ctx)))
+        batch = self.batch_size if self.device == "cuda" else 1
+        groups: list[list[int]] = []
+        for i, (_a, _b, ca, cb) in enumerate(windows):
+            last = groups[-1] if groups else None
+            if (last and len(last) < batch
+                    and windows[last[0]][3] - windows[last[0]][2] == cb - ca):
+                last.append(i)
+            else:
+                groups.append([i])
+        pieces: list = [None] * len(windows)
+        done = 0
+        for group in groups:
             if check_cancel:
                 check_cancel()
-            b = min(n, a + chunk)
-            ca, cb = max(0, a - ctx), min(n, b + ctx)
-            x = audio[ca:cb]
-            x = (x - x.mean()) / (x.std() + 1e-7)
+            xs = []
+            for i in group:
+                _a, _b, ca, cb = windows[i]
+                x = audio[ca:cb]
+                xs.append((x - x.mean()) / (x.std() + 1e-7))
             with torch.inference_mode():
-                inp = torch.from_numpy(x[None].astype(np.float32)).to(self.device, self.dtype)
-                logits = self.model(inp).logits[0].float()
-                lp = torch.log_softmax(logits, dim=-1).cpu().numpy()
-            fps = lp.shape[0] / max(1, cb - ca)
-            f0 = int(round((a - ca) * fps))
-            f1 = f0 + max(1, int(round((b - a) * fps)))
-            pieces.append(lp[f0:min(f1, lp.shape[0])])
+                inp = torch.from_numpy(np.stack(xs).astype(np.float32)).to(self.device, self.dtype)
+                logits = self.model(inp).logits.float()
+                lps = torch.log_softmax(logits, dim=-1).cpu().numpy()
+            for lp, i in zip(lps, group):
+                a, b, ca, cb = windows[i]
+                fps = lp.shape[0] / max(1, cb - ca)
+                f0 = int(round((a - ca) * fps))
+                f1 = f0 + max(1, int(round((b - a) * fps)))
+                pieces[i] = lp[f0:min(f1, lp.shape[0])]
+            done += len(group)
             if progress:
-                progress((i + 1) / len(starts))
+                progress(done / len(windows))
         lp = np.concatenate(pieces) if pieces else np.zeros((0, len(self.vocab.map)), np.float32)
         return lp, n / SAMPLE_RATE / max(1, lp.shape[0])
 
@@ -1208,9 +1231,65 @@ def realign_lines(vocals_path: Path, lyrics: Lyrics, line_indices: list[int], st
         _restore(words, snap)
         return None
     fill_missing(words, start, end)
+    for w in words:
+        w.manual = False  # ahora las ha puesto la IA
     for i in line_indices:
         lyrics.lines[i].update_bounds()
     return score
+
+
+def manual_times(lyrics: Lyrics | None) -> list[tuple[int, str, float, float]] | None:
+    """0.19.2: las palabras corregidas a mano: [(posición, texto, inicio, fin)] (None si no hay)."""
+    if lyrics is None:
+        return None
+    words = lyrics.words
+    out = [(i, w.text, w.start, w.end) for i, w in enumerate(words)
+           if getattr(w, "manual", False) and w.start is not None and w.end is not None]
+    return out or None
+
+
+def keep_manual(lyrics: Lyrics, saved: list[tuple[int, str, float, float]] | None,
+                word_texts: list[str] | None = None) -> int:
+    """0.19.2: tras volver a sincronizar, devuelve a su sitio las palabras corregidas a mano.
+
+    Solo si la letra sigue siendo la misma (mismas palabras en el mismo orden): si cambió, no se
+    puede saber qué palabra era cuál. Las palabras de al lado se recortan para no pisarlas.
+    Devuelve cuántas palabras se han respetado.
+    """
+    if not saved:
+        return 0
+    words = lyrics.words
+    if word_texts is not None and [w.text for w in words] != word_texts:
+        print("Letra: cambió el texto; no se pueden mantener las correcciones a mano")
+        return 0
+    kept = 0
+    for i, text, a, b in saved:
+        if i >= len(words) or words[i].text != text:
+            continue
+        w = words[i]
+        w.start, w.end, w.score, w.manual = a, b, None, True
+        kept += 1
+    # Que ninguna palabra puesta por la IA pise a una puesta a mano
+    for i, w in enumerate(words):
+        if not w.manual or w.start is None:
+            continue
+        j = i - 1
+        while j >= 0 and not words[j].manual and words[j].end is not None and words[j].end > w.start:
+            p = words[j]
+            p.end = w.start
+            if p.start is not None and p.start >= p.end:
+                p.start = max(0.0, p.end - 0.05)
+            j -= 1
+        j = i + 1
+        while j < len(words) and not words[j].manual and words[j].start is not None and words[j].start < w.end:
+            nx = words[j]
+            nx.start = w.end
+            if nx.end is not None and nx.end <= nx.start:
+                nx.end = nx.start + 0.05
+            j += 1
+    for line in lyrics.lines:
+        line.update_bounds()
+    return kept
 
 
 # ---- qué líneas conviene revisar ---------------------------------------------------

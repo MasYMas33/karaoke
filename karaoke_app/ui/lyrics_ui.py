@@ -579,6 +579,7 @@ class TimingEditor(QDialog):
                 line.text = " ".join(x.text for x in line.words)
                 self.tree.topLevelItem(li).setText(0, line.text)
             w.score = None
+            w.manual = True
             self.changed = True
         except ValueError as exc:
             QMessageBox.warning(self, "Tiempo no válido", f"{exc}\nEscribe, por ejemplo, 1:23.45")
@@ -631,6 +632,7 @@ class TimingEditor(QDialog):
         w = line.words[wi]
         w.start = t
         w.score = None
+        w.manual = True
         # El fin de la palabra anterior pasa a ser este instante
         flat = [(a, b) for a, l in enumerate(self.lyrics.lines) for b in range(len(l.words))]
         k = flat.index((li, wi))
@@ -664,6 +666,7 @@ class TimingEditor(QDialog):
                 if w.end is not None:
                     w.end = max(0.0, w.end + delta)
                 w.score = None
+                w.manual = True
             touched.add(li)
         for li in touched:
             self._refresh_line(li)

@@ -513,6 +513,12 @@ class SettingsWindow(QDialog):
         self.stem_format.setToolTip("En .stem.mp4 la batería y el bajo van juntos en «Ritmo». "
                                     "La separación y la letra salen igual con los dos.")
         sep.addRow("Guardar pistas en", self.stem_format)
+        self.pause_singing = QCheckBox("Pausar el análisis mientras se canta")
+        self.pause_singing.setChecked(s.pause_while_singing)
+        self.pause_singing.setToolTip("Con la pantalla de karaoke abierta la cola espera: analizar a la vez "
+                                      "puede provocar cortes en el sonido. Sigue al cerrarla.")
+        self.pause_singing.toggled.connect(self._other_changed)
+        sep.addRow("", self.pause_singing)
         self.engine_info = QLabel("")
         self.engine_info.setWordWrap(True)
         sep.addRow("", self.engine_info)
@@ -676,6 +682,7 @@ class SettingsWindow(QDialog):
         s.device = self.device.currentData()
         s.stem_format = self.stem_format.currentData()
         s.auto_lyrics = self.auto_lyrics.isChecked()
+        s.pause_while_singing = self.pause_singing.isChecked()
         s.search_online = self.search_online.isChecked()
         s.auto_transcribe = self.auto_transcribe.isChecked()
         s.verify_lyrics = self.verify_lyrics.isChecked()
@@ -693,5 +700,7 @@ class SettingsWindow(QDialog):
         old_device = self.settings.device
         self._other_store()
         self.settings.save()
+        if self.host is not None and hasattr(self.host, "update_queue_pause"):
+            self.host.update_queue_pause()
         if self.host is not None and self.settings.device != old_device:
             self.host._update_engine_status()

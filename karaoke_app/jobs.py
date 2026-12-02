@@ -44,6 +44,9 @@ class JobQueue(QObject):
         self._stopping = False
         self._current: tuple[str, int] | None = None
         self._lyrics_after: set[int] = set()
+        # 0.19.2: en pausa mientras se canta (la cola no empieza trabajos nuevos)
+        self._paused = False
+        self._requeue_current = False  # al cancelar el trabajo en curso, volver a ponerlo delante
         # Estimación del tiempo: segundos de trabajo por segundo de canción, aprendidos de lo ya hecho
         self._job_started = 0.0
         self._current_frac = 0.0
@@ -171,6 +174,7 @@ class JobQueue(QObject):
     def cancel(self, song_id: int) -> None:
         with self._cond:
             if self._current and self._current[1] == song_id:
+                self._requeue_current = False  # cancelado a propósito: no vuelve a la cola
                 self._cancel.set()
             self._lyrics_after.discard(song_id)
             removed = [j for j in self._order if j[1] == song_id]
@@ -182,6 +186,45 @@ class JobQueue(QObject):
             self.status_changed.emit(song_id)
         if removed:
             self._changed()
+
+    # ---- pausa mientras se canta (0.19.2) ------------------------------------
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    def pause(self, interrupt_lyrics: bool = True) -> None:
+        """No empezar trabajos nuevos. Con `interrupt_lyrics`, la letra que se esté haciendo se
+        para y vuelve a la cola, delante: su alineado tiene partes en Python que compiten con el
+        sonido en directo y pueden provocar cortes. Una separación en curso se deja terminar (va
+        casi toda en la GPU) para no tirar minutos de trabajo."""
+        with self._cond:
+            if self._paused:
+                return
+            self._paused = True
+            if interrupt_lyrics and self._current and self._current[0] in (LYRICS, TRANSCRIBE):
+                self._requeue_current = True
+                self._cancel.set()
+        self._changed()
+
+    def resume(self) -> None:
+        with self._cond:
+            if not self._paused:
+                return
+            self._paused = False
+            self._cond.notify_all()
+        self._changed()
+
+    def _put_back(self, job: tuple[str, int]) -> None:
+        """Un trabajo parado por la pausa vuelve el primero de la cola."""
+        with self._cond:
+            if job not in self._pending:
+                self._pending.add(job)
+                self._order.insert(0, job)
+        kind, song_id = job
+        if kind == SEPARATE:
+            self.library.set_status(song_id, lib.QUEUED)
+        else:
+            self.library.set_lyrics_status(song_id, lib.LYR_QUEUED)
 
     def _restore(self, job: tuple[str, int]) -> None:
         kind, song_id = job
@@ -261,7 +304,7 @@ class JobQueue(QObject):
     def _run(self) -> None:
         while True:
             with self._cond:
-                while not self._order and not self._stopping:
+                while (not self._order or self._paused) and not self._stopping:
                     self._cond.wait()
                 if self._stopping:
                     return
@@ -271,6 +314,7 @@ class JobQueue(QObject):
                 # 0.17.2: se limpia aquí, con el candado; antes un «Cancelar» pulsado justo al
                 # empezar el trabajo se perdía
                 self._cancel.clear()
+                self._requeue_current = False
             self._changed()
             kind, song_id = job
             song = self.library.get(song_id)
@@ -298,7 +342,9 @@ class JobQueue(QObject):
                     traceback.print_exc()
                 self.finished.emit(song_id, kind)
             except Exception as exc:  # noqa: BLE001 - cualquier fallo se muestra en la interfaz
-                if self._is_cancel(exc):
+                if self._is_cancel(exc) and self._requeue_current:
+                    self._put_back(job)
+                elif self._is_cancel(exc):
                     self._restore(job)
                 else:
                     msg = ENGINE_MISSING if isinstance(exc, ImportError) else str(exc)
@@ -503,7 +549,19 @@ class JobQueue(QObject):
                     progress=span(0.05, 0.45), cancel_event=self._cancel)
             return transcript
 
+        # 0.19.2: lo corregido a mano en el editor de tiempos se respeta al volver a sincronizar
+        before = None if force_transcribe else song.load_lyrics()
+        manual = alignment.manual_times(before)
+        manual_texts = [w.text for w in before.words] if manual else None
+
+        def keep_manual(result):
+            if manual:
+                kept = alignment.keep_manual(result, manual, manual_texts)
+                if kept:
+                    print(f"Letra: se mantienen {kept} palabra(s) corregidas a mano")
+
         def save(result, match):
+            keep_manual(result)
             result.match = match
             self.library.save_lyrics(song_id, result)
 
@@ -600,6 +658,7 @@ class JobQueue(QObject):
         )
         if keep_fast_if_better(stats.get("match", 0.0)):
             return
+        keep_manual(result)
         result.match = lyr.match if lyr is not None else None
         self.library.save_lyrics(song_id, result)
 
