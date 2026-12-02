@@ -180,6 +180,7 @@ class MainWindow(QMainWindow):
         jobs.progress.connect(self._on_progress)
         jobs.status_changed.connect(self._on_status_changed)
         jobs.failed.connect(self._on_failed)
+        jobs.slow_notice.connect(self._on_slow_notice)
 
         jobs.queue_changed.connect(self._queue_changed)
         self.scanner = FolderScanner(library)
@@ -511,6 +512,14 @@ class MainWindow(QMainWindow):
         self.btn_play.setToolTip("Reproducir o pausar (barra espaciadora)")
         self.btn_play.clicked.connect(self._toggle_play)
         h.addWidget(self.btn_play)
+        self.btn_skip = QPushButton("Saltar ⏭")
+        self.btn_skip.setToolTip("Saltar la intro, una parte instrumental larga o el final\n"
+                                 "(se activa cuando hay algo que saltar; en la pantalla de karaoke, tecla S)")
+        self.btn_skip.setEnabled(False)
+        self.btn_skip.clicked.connect(self.skip_part)
+        h.addWidget(self.btn_skip)
+        self._skip_timeline = None   # (clave, Timeline) de la canción cargada
+        self._skip_target = None
 
         self.pos_slider = SeekSlider()
         self.pos_slider.setRange(0, 1000)
@@ -1414,6 +1423,49 @@ class MainWindow(QMainWindow):
                 self.pos_slider.setValue(0)
         if not self.player.playing and self.btn_play.text() == "Pausa":
             self.btn_play.setText("Reproducir")
+        self._update_skip_button()
+
+    # ---- saltar la intro, una parte instrumental o el final (0.16.1) -----------------
+    def _timeline_for_skip(self):
+        """Línea de tiempo de la letra de la canción que suena (se rehace si cambia la letra)."""
+        song = self.loaded_song()
+        if song is None:
+            return None
+        key = (song.id, self.lyrics_version)
+        if self._skip_timeline is None or self._skip_timeline[0] != key:
+            from ..karaoke_timeline import Timeline
+            try:
+                tl = Timeline(song.load_lyrics())
+            except Exception:
+                tl = None
+            self._skip_timeline = (key, tl)
+        tl = self._skip_timeline[1]
+        return tl if tl is not None and tl.synced else None
+
+    def _update_skip_button(self) -> None:
+        p = self.player
+        label, target = "", None
+        if p.playing and p.length and p.position < p.length:
+            tl = self._timeline_for_skip()
+            if tl is not None:
+                t = p.heard_time
+                label = tl.skip_label(t, p.duration)
+                target = tl.skip_target(t, p.duration) if label else None
+        self._skip_target = target
+        self.btn_skip.setEnabled(target is not None)
+        tip = label or "Saltar la intro, una parte instrumental larga o el final"
+        if self.btn_skip.toolTip().split("\n")[0] != tip:
+            self.btn_skip.setToolTip(tip + "\n(se activa cuando hay algo que saltar; en la pantalla de karaoke, "
+                                     "tecla S)")
+
+    def skip_part(self) -> None:
+        if self.karaoke is not None and self.karaoke.isVisible():
+            self.karaoke.skip()  # mismo comportamiento y aviso en pantalla que la tecla S
+            return
+        self._update_skip_button()
+        if self._skip_target is not None:
+            self.seek_to(self._skip_target)
+            self._update_time_label(self.player.time)
 
     # ---- tono y velocidad (fase 5) ----------------------------------------------
     def _tone_song_key(self) -> str:
@@ -1907,6 +1959,12 @@ class MainWindow(QMainWindow):
             self.song_status.setText(msg)
             self.job_bar.setValue(int(frac * 1000))
             self.job_bar.show()
+
+    def _on_slow_notice(self, song_id: int, msg: str) -> None:
+        """La letra de una canción va por el camino lento: avisar aunque no esté seleccionada."""
+        song = self.library.get(song_id)
+        name = f"«{song.title}»: " if song and song.title else ""
+        self.statusBar().showMessage(name + msg, 20000)
 
     def _on_status_changed(self, song_id: int) -> None:
         song = self.library.get(song_id)

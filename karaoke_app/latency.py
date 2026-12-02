@@ -14,6 +14,7 @@ import numpy as np
 os.environ.setdefault("SD_ENABLE_ASIO", "1")
 
 GOOD_MS = 15.0       # por encima se nota el retraso al cantar
+OFFSET_LIMIT_MS = 300  # el mismo margen que el mando «Retardo» de la puntuación
 
 
 @dataclass
@@ -69,6 +70,19 @@ def estimate_delay(sent: np.ndarray, recorded: np.ndarray, sr: int, max_s: float
     else:
         frac = 0.0
     return (k + frac) / sr, conf
+
+
+def score_offset_ms(roundtrip_ms: float, reported_ms: float) -> int:
+    """Ajuste de «Retardo» de la puntuación a partir de la prueba de latencia.
+
+    La puntuación ya descuenta la latencia que dice el controlador (entrada + salida). Lo que
+    falta es lo que el controlador no cuenta (búferes de seguridad, conversores): la diferencia
+    entre lo medido y lo dicho. Tu voz llega más tarde de lo previsto, así que el ajuste es negativo.
+    Se redondea a 5 ms, como el mando.
+    """
+    extra = float(roundtrip_ms) - max(0.0, float(reported_ms))
+    ms = int(round(-extra / 5.0)) * 5
+    return max(-OFFSET_LIMIT_MS, min(OFFSET_LIMIT_MS, ms))
 
 
 def run(output_label: str, input_label: str, channel: int, samplerate: int, blocksize: int = 0,
