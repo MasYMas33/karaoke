@@ -133,7 +133,7 @@ def run_mode(mode: str, songs: list[Path], out_json: Path) -> None:
     last_job = None
     last_print = 0.0
     while True:
-        cur = queue.current_job()
+        cur = queue.current_job
         free, tot = torch.cuda.mem_get_info()
         t = time.monotonic() - t0
         label = f"{cur[0]} {ids.index(cur[1]) + 1}" if cur and cur[1] in ids else "-"
@@ -154,7 +154,7 @@ def run_mode(mode: str, songs: list[Path], out_json: Path) -> None:
             last_print = t
         if cur is None and not queue.pending_jobs():
             time.sleep(3)
-            if queue.current_job() is None and not queue.pending_jobs():
+            if queue.current_job is None and not queue.pending_jobs():
                 break
         time.sleep(1.0)
     if steps and "end" not in steps[-1]:

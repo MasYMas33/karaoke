@@ -41,6 +41,7 @@ class JobQueue(QObject):
         self._order: list[tuple[str, int]] = []
         self._pending: set[tuple[str, int]] = set()
         self._cond = threading.Condition()
+        self._save_lock = threading.Lock()  # 0.20.1: guardar cola.json de uno en uno
         self._stopping = False
         self._current: tuple[str, int] | None = None
         self._lyrics_after: set[int] = set()
@@ -249,20 +250,25 @@ class JobQueue(QObject):
         self.queue_changed.emit()
 
     def _save(self) -> None:
-        """Guarda la cola (con el trabajo en curso delante) para retomarla al volver a abrir la app."""
-        with self._cond:
-            if self._stopping:
-                return  # al cerrar se conserva la cola tal cual estaba
-            jobs = ([self._current] if self._current else []) + list(self._order)
-            data = {"jobs": [[k, sid] for k, sid in jobs], "lyrics_after": sorted(self._lyrics_after)}
-        try:
-            path = self.queue_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            tmp.replace(path)
-        except OSError as exc:
-            print("No se pudo guardar la cola:", exc)
+        """Guarda la cola (con el trabajo en curso delante) para retomarla al volver a abrir la app.
+
+        0.20.1: de uno en uno. Se guarda desde la ventana y desde el hilo de la cola; en Windows,
+        dos a la vez chocaban al renombrar cola.tmp ("WinError 32") y podía quedar la cola vieja.
+        """
+        with self._save_lock:
+            with self._cond:
+                if self._stopping:
+                    return  # al cerrar se conserva la cola tal cual estaba
+                jobs = ([self._current] if self._current else []) + list(self._order)
+                data = {"jobs": [[k, sid] for k, sid in jobs], "lyrics_after": sorted(self._lyrics_after)}
+            try:
+                path = self.queue_path()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(data), encoding="utf-8")
+                tmp.replace(path)
+            except OSError as exc:
+                print("No se pudo guardar la cola:", exc)
 
     def restore(self) -> int:
         """Vuelve a poner en cola lo que quedó pendiente al cerrar. Devuelve cuántas canciones."""

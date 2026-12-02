@@ -413,3 +413,41 @@ def test_engine_torch_is_pinned():
     from karaoke_app.engine_setup import TORCH_SPEC
 
     assert "<2.12" in TORCH_SPEC or "==" in TORCH_SPEC
+
+
+def test_queue_file_saved_one_at_a_time(libdir, monkeypatch):
+    """0.20.1: guardar la cola desde dos hilos a la vez no choca al renombrar cola.tmp."""
+    pytest.importorskip("PySide6")
+    from pathlib import Path as _P
+
+    from karaoke_app import config
+    from karaoke_app.jobs import JobQueue
+    from karaoke_app.library import Library
+
+    L = Library()
+    q = JobQueue(L, config.Settings())
+    inside = []
+    overlap = []
+    real_replace = _P.replace
+
+    def slow_replace(self, target):
+        if self.name == "cola.tmp":
+            inside.append(1)
+            if len(inside) > 1:
+                overlap.append(1)
+            time.sleep(0.02)
+            inside.pop()
+        return real_replace(self, target)
+
+    monkeypatch.setattr(_P, "replace", slow_replace)
+    try:
+        threads = [threading.Thread(target=lambda: [q._save() for _ in range(10)]) for _ in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert not overlap
+        assert JobQueue.queue_path().exists()
+    finally:
+        q.shutdown()
+        L.close()
