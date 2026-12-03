@@ -35,6 +35,12 @@ for engine in sorted(LOCAL.glob("motor-py*")):
     if engine.is_dir() and str(engine) not in sys.path:
         sys.path.insert(0, str(engine))
 
+# Desde esta carpeta la app creería que no está instalada y buscaría la biblioteca aquí al lado:
+# se usa la de la app instalada (Música\Karaoke IA) si existe.
+_INSTALLED_LIBRARY = Path.home() / "Music" / "Karaoke IA"
+if "KARAOKE_LIBRARY" not in os.environ and (_INSTALLED_LIBRARY / "karaoke.db").exists():
+    os.environ["KARAOKE_LIBRARY"] = str(_INSTALLED_LIBRARY)
+
 import numpy as np  # noqa: E402
 
 REPORT = HERE / "correcciones.txt"
@@ -71,7 +77,9 @@ def fmt(s: dict) -> str:
 
 def corrected_songs(config) -> list[dict]:
     db = config.DB_PATH
-    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    if not db.exists():
+        raise SystemExit(f"No encuentro la biblioteca en {db}. Indícala con: set KARAOKE_LIBRARY=<carpeta>")
+    conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)  # as_uri: espacios y \\ de Windows
     conn.row_factory = sqlite3.Row
     rows = conn.execute("SELECT id, title, artist, folder, language FROM songs ORDER BY id").fetchall()
     conn.close()
