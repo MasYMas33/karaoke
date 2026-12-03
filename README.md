@@ -229,6 +229,11 @@ Un solo menú a la izquierda con cuatro sitios, y cada cosa en un único lugar:
 - Si Demucs se queda sin memoria en la GPU, ahora sí se sueltan los modelos y se repite la separación (antes la canción quedaba con error).
 - Tras un fallo de memoria, la siguiente canción vuelve a usar el tamaño de lote normal en Whisper y en el alineado (antes se quedaba lento toda la sesión).
 
+### Separar más rápido (0.20.3)
+- **RoFormer** (la voz) pasa cada trozo de audio 2 veces en vez de 8: unas **3,6 veces más rápido**. Medido el 03-12 en la RTX 5060 con 12 canciones de JamendoLyrics: la letra se sincroniza igual o algo mejor (93,5 % de palabras a menos de 0,3 s, antes 92,6 %), y a oído la voz suena igual o mejor.
+- **Demucs** (coros, batería, bajo y otros) trabaja en media precisión: 1,26 veces más rápido y 1-2 GB menos de memoria de la GPU, con el mismo resultado.
+- En una canción de 4 minutos, separar pasa de unos 2,5 min a menos de 1 min. Herramientas para repetir las medidas: `herramientas/medir_roformer.py`, `medir_demucs.py` y `medir_letra.py --rapida 2`.
+
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
 

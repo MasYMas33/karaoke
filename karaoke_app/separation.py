@@ -114,8 +114,10 @@ def _roformer_input(audio_path: Path, work: Path) -> Path:
 # publicada del modelo es justo esa; en una RTX va bastante más rápido. Ver medir_velocidad.py.
 ROFORMER_AUTOCAST = True
 # Cuántas veces pasa RoFormer cada trozo de audio (None = lo de audio-separator, 8) y cuántos
-# trozos a la vez. Medido el 03-12 en la RTX 5060: overlap 2 con lote 4 es 5x más rápido.
-ROFORMER_OVERLAP: int | None = None
+# trozos a la vez. 0.20.3: overlap 2, medido el 03-12 en la RTX 5060: RoFormer ~3,6x más rápido y
+# la letra se sincroniza igual o algo mejor (JamendoLyrics 12: <0,3 s 93,5 % frente a 92,6 %).
+# El lote 4 no aceleraba nada.
+ROFORMER_OVERLAP: int | None = 2
 ROFORMER_BATCH: int | None = None
 
 
@@ -231,7 +233,7 @@ def _run_roformer(audio_path: Path, model_file: str, on_step, check_cancel,
 DEMUCS_BATCH = 4
 # Demucs en media precisión en la GPU. Medido el 03-12 (RTX 5060): 1,26x más rápido, 1-2 GB
 # menos y 53-64 dB de diferencia con fp32 (dos pasadas normales difieren 19-26 dB).
-DEMUCS_AUTOCAST = False
+DEMUCS_AUTOCAST = True
 
 _torch_tuned = False
 
