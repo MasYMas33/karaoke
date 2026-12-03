@@ -68,15 +68,21 @@ def limit_process(torch=None) -> bool:
 
 
 def is_oom(exc: BaseException) -> bool:
-    """¿Es un error de falta de memoria en la GPU?"""
+    """¿Es un error de falta de memoria en la GPU? También si viene envuelto en otro (Demucs lo
+    cambia por un RuntimeError en español)."""
     try:
         import torch
 
-        if isinstance(exc, torch.cuda.OutOfMemoryError):
-            return True
+        oom_type = torch.cuda.OutOfMemoryError
     except Exception:  # noqa: BLE001
-        pass
-    return "out of memory" in str(exc).lower()
+        oom_type = ()
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if (oom_type and isinstance(exc, oom_type)) or "out of memory" in str(exc).lower():
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 def release_separation() -> bool:

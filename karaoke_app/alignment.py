@@ -633,6 +633,7 @@ class Wav2Vec2Emitter:
             else:
                 groups.append([i])
         pieces: list = [None] * len(windows)
+        one_by_one = False
         done = 0
         for group in groups:
             if check_cancel:
@@ -648,16 +649,23 @@ class Wav2Vec2Emitter:
                     logits = self.model(inp).logits.float()
                     return list(torch.log_softmax(logits, dim=-1).cpu().numpy())
 
-            try:
-                lps = run(xs)
-            except Exception as exc:  # noqa: BLE001
-                from . import gpu_memory
+            lps = None
+            if not one_by_one:
+                try:
+                    lps = run(xs)
+                except Exception as exc:  # noqa: BLE001
+                    from . import gpu_memory
 
-                # 0.20.1: sin memoria en la GPU: de uno en uno a partir de aquí (mismo resultado)
-                if len(xs) == 1 or not gpu_memory.is_oom(exc):
-                    raise
-                gpu_memory.release_separation()
-                self.batch_size = 1
+                    # 0.20.1: sin memoria en la GPU: de uno en uno el resto de esta canción
+                    # (mismo resultado). Se reintenta fuera del except para liberar lo que falló.
+                    if len(xs) == 1 or not gpu_memory.is_oom(exc):
+                        raise
+                    one_by_one = True
+                if one_by_one:
+                    from . import gpu_memory
+
+                    gpu_memory.release_separation()
+            if lps is None:
                 lps = [run([x])[0] for x in xs]
             for lp, i in zip(lps, group):
                 a, b, ca, cb = windows[i]
@@ -750,7 +758,6 @@ class WhisperTranscriber:
                     raise
                 gpu_memory.release_separation()
                 batch = max(1, batch // 2)
-                self.batch_size = batch  # la próxima canción empieza ya con este tamaño
                 print(f"Whisper: sin memoria en la GPU; sigue con {batch} trozo(s) a la vez")
         segs = []
         for ch in out.get("chunks", []):
