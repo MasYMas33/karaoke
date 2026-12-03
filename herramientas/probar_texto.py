@@ -1,0 +1,137 @@
+"""Prueba arreglos para la letra SIN tiempos (estribillos y palabras repetidas que saltan de sitio).
+
+Uso (con el Python de la app instalada y el portátil enchufado):
+    "%LOCALAPPDATA%\\Programs\\Karaoke IA\\runtime\\python.exe" herramientas\\probar_texto.py ^
+        --carpeta banco-cdg
+
+Usa las canciones UltraStar de medir_ultrastar.py (y su caché de voz separada). La IA escucha
+cada voz una sola vez (se guarda en herramientas\\_medir_ultrastar\\emisiones) y después se
+prueban sobre ella las variantes de alignment.TEXT_GUIDE con distintos márgenes y pesos.
+Informe en herramientas\\probar-texto.txt (y .json).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import medir_ultrastar as mu  # noqa: E402  (también prepara sys.path para karaoke_app)
+
+import numpy as np  # noqa: E402
+
+REPORT = HERE / "probar-texto.txt"
+EMIS = mu.WORK / "emisiones"
+# (etiqueta, TEXT_GUIDE, ajustes del módulo alignment)
+VARIANTS = (
+    ("actual", None, {}),
+    ("reparto 12/45 0,5", "reparto", {}),
+    ("reparto 8/30 0,5", "reparto", {"TEXT_MARGIN": 8.0, "TEXT_WINDOW": 30.0}),
+    ("reparto 20/60 0,3", "reparto", {"TEXT_MARGIN": 20.0, "TEXT_WINDOW": 60.0, "TEXT_WEIGHT": 0.3}),
+    ("anclas", "anclas", {}),
+    ("anclas conf 0,4", "anclas", {"ANCHOR_CONF": 0.4}),
+    ("anclas 4/30", "anclas", {"ANCHOR_MARGIN": 4.0, "ANCHOR_WINDOW": 30.0}),
+)
+LINES: list[str] = []
+RESULTS: dict = {"canciones": []}
+
+
+def say(msg: str = "") -> None:
+    print(msg, flush=True)
+    LINES.append(msg)
+
+
+def save_report() -> None:
+    REPORT.write_text("\n".join(LINES) + "\n", encoding="utf-8")
+    REPORT.with_suffix(".json").write_text(json.dumps(RESULTS, indent=1, default=float), encoding="utf-8")
+
+
+def emissions(alignment, vocals: Path, vox, lang: str):
+    key = hashlib.blake2b(f"{vocals.resolve()}|{vocals.stat().st_size}|{lang}".encode(), digest_size=8).hexdigest()
+    f = EMIS / f"{key}.npz"
+    emitter = alignment.get_emitter(lang, alignment.pick_device("auto"))
+    if f.exists():
+        d = np.load(f)
+        return d["lp"], float(d["spf"]), emitter.vocab
+    lp, spf = emitter(vox)
+    EMIS.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(f, lp=lp, spf=spf)
+    return lp, spf, emitter.vocab
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--carpeta", type=Path, required=True, help="carpeta con las canciones UltraStar")
+    ap.add_argument("--max", type=int, default=0, help="como mucho estas canciones (0 = todas)")
+    args = ap.parse_args()
+
+    from karaoke_app import alignment, separation
+
+    separation.ROFORMER_OVERLAP = 2
+    separation.DEMUCS_AUTOCAST = True
+    defaults = {k: getattr(alignment, k) for _t, _g, kw in VARIANTS for k in kw}
+    songs = mu.songs_in(args.carpeta)[: args.max or None]
+    say(f"Letra sin tiempos · {time.strftime('%Y-%m-%d %H:%M')} · {len(songs)} canciones · "
+        f"{len(VARIANTS)} variantes (% de palabras a menos de 0,3 s del UltraStar)")
+    all_d = {v[0]: [] for v in VARIANTS}
+    secs = {v[0]: 0.0 for v in VARIANTS}
+    for i, (txt, folder) in enumerate(songs, 1):
+        try:
+            us = mu.parse_ultrastar(mu.read_text(txt))
+            h = us["headers"]
+            name = f"{h.get('ARTIST', '?')} - {h.get('TITLE', txt.stem)}"
+            audio = mu.find_audio(folder, h)
+            if audio is None:
+                say(f"[{i}/{len(songs)}] {name}: sin audio; se salta")
+                continue
+            vocals = mu.separated(audio, separation)
+            vox = alignment.load_vocals_16k(vocals)
+            duration = len(vox) / alignment.SAMPLE_RATE
+            active = alignment.vocal_activity(vox)
+            lang = (mu.LANGS.get(h.get("LANGUAGE", "").strip().lower(), "")
+                    or alignment.detect_language(" ".join(w for ln in us["lines"] for *_x, w in ln)) or "en")
+            lp, spf, vocab = emissions(alignment, vocals, vox, lang)
+        except Exception as exc:  # noqa: BLE001
+            say(f"[{i}/{len(songs)}] {txt.name}: falla al preparar ({exc})")
+            continue
+        truth = [a for ln in us["lines"] for a, _b, _w in ln]
+        row = {"cancion": name, "variantes": {}}
+        parts = []
+        for tag, guide, kw in VARIANTS:
+            alignment.TEXT_GUIDE = guide
+            for k, v in defaults.items():
+                setattr(alignment, k, kw.get(k, v))
+            lyr = mu.to_lyrics(us["lines"], lang, with_line_times=False)
+            t0 = time.perf_counter()
+            try:
+                alignment.align_lyrics(lyr, lp, spf, vocab, duration, active, audio=vox)
+            except Exception as exc:  # noqa: BLE001
+                say(f"  {tag}: falla ({exc})")
+                continue
+            secs[tag] += time.perf_counter() - t0
+            diffs = [(w.start - r) if w.start is not None else np.nan for w, r in zip(lyr.words, truth)]
+            all_d[tag] += diffs
+            st = mu.stats(diffs)
+            row["variantes"][tag] = st
+            parts.append(f"{st.get('a_menos_de_0.3s', 0):5.1f}")
+        say(f"[{i:2}/{len(songs)}] {name[:40]:<40} " + " · ".join(parts))
+        RESULTS["canciones"].append(row)
+        save_report()
+    alignment.TEXT_GUIDE = None
+    say("\nColumnas: " + " · ".join(v[0] for v in VARIANTS))
+    say("\n== Total ==")
+    RESULTS["total"] = {}
+    for tag, *_x in VARIANTS:
+        st = mu.stats(all_d[tag])
+        RESULTS["total"][tag] = st
+        say(f"{tag:<20} {mu.fmt(st)} · {secs[tag]:.0f} s")
+    save_report()
+    say(f"Informe: {REPORT}")
+
+
+if __name__ == "__main__":
+    main()
