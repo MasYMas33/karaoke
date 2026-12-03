@@ -54,6 +54,7 @@ AUDIO_EXT = {".mp3", ".flac", ".wav", ".ogg", ".m4a"}
 LINES: list[str] = []
 RESULTS: dict = {}
 ONLY_PICK = False  # --solo-elegir: en Jamendo, solo la prueba de elegir la letra
+FAST = 0  # --rapida N: separar con RoFormer overlap N y Demucs en fp16
 
 
 def say(msg: str = "") -> None:
@@ -71,7 +72,8 @@ def separated(audio: Path, mode: str) -> tuple[Path, Path | None]:
     """(voz, coros) de la canción, separándola la primera vez."""
     from karaoke_app import separation
 
-    h = hashlib.blake2b(f"{audio.resolve()}|{audio.stat().st_size}|{mode}".encode(), digest_size=8).hexdigest()
+    extra = f"|rapida{FAST}" if FAST else ''  # sin --rapida, la misma caché que las mediciones de antes
+    h = hashlib.blake2b(f"{audio.resolve()}|{audio.stat().st_size}|{mode}{extra}".encode(), digest_size=8).hexdigest()
     out = WORK / "pistas" / h
     vocals, backing = out / "vocals.flac", out / "backing.flac"
     if not vocals.exists():
@@ -436,10 +438,19 @@ def main() -> None:
     ap.add_argument("--jamendo", type=int, default=0, help="canciones de JamendoLyrics a probar")
     ap.add_argument("--modo", default="", help="modo de separación (por defecto, el de tus ajustes)")
     ap.add_argument("--whisper", default="", help="turbo | large-v3 (por defecto, el de tus ajustes)")
+    ap.add_argument("--rapida", type=int, default=0, metavar="OVERLAP",
+                    help="separar con RoFormer con este overlap (2 o 4) y Demucs fp16 (informe aparte)")
     ap.add_argument("--solo-elegir", action="store_true", help="en Jamendo, solo la prueba de elegir letra")
     args = ap.parse_args()
-    global ONLY_PICK
+    global ONLY_PICK, FAST, REPORT
     ONLY_PICK = args.solo_elegir
+    if args.rapida:
+        from karaoke_app import separation
+
+        FAST = args.rapida
+        separation.ROFORMER_OVERLAP = args.rapida
+        separation.DEMUCS_AUTOCAST = True
+        REPORT = HERE / f"medicion-letra-overlap{args.rapida}.txt"
     if not args.carpeta and not args.jamendo:
         ap.error("indica --carpeta y/o --jamendo")
     from karaoke_app import config
