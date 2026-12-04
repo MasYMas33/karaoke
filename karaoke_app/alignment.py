@@ -66,15 +66,18 @@ LATIN_LANGUAGES = {
     "sv", "no", "nb", "ro", "hr", "sl", "tr", "vi", "id", "ms", "tl", "sw", "lt", "lv", "et", "is",
     "ga", "cy", "sq", "af", "la",
 }
-# auto: MMS para inglés y para los idiomas con letras latinas sin modelo propio; el resto, el suyo
+# auto: el modelo propio de cada idioma; MMS para los de letras latinas sin modelo propio.
+#   0.20.4: también en inglés (antes MMS): medido el 04-12 con 16 UltraStar y 12 JamendoLyrics,
+#   menos palabras a más de 2 s (13,4 → 12,4 %), la mitad de error medio en Jamendo y la letra
+#   correcta puntúa más (mín 0,37 → 0,56) para elegirla. MMS en español era peor en los tres bancos.
 # idioma: siempre el modelo propio del idioma (lo de antes de la 0.11)
 # mms: MMS para todos los idiomas con letras latinas (también español)
 ALIGN_MODES = {
-    "auto": "Automático (MMS para inglés y otros idiomas, el propio para español)",
+    "auto": "Automático (el propio de cada idioma; MMS para los que no tienen)",
     "mms": "MMS para todos los idiomas con letras latinas",
     "idioma": "Modelo propio de cada idioma (como antes de la 0.11)",
 }
-MMS_FIRST = {"en"}
+MMS_FIRST: set[str] = set()
 WHISPER_MODELS = {
     "turbo": "openai/whisper-large-v3-turbo",  # 1,6 GB, rápido
     "large-v3": "openai/whisper-large-v3",     # 3,1 GB, algo más preciso con voz cantada

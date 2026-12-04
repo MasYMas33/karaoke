@@ -114,7 +114,7 @@ def test_numbers_are_read_as_words_for_alignment():
 
 def test_model_choice_per_language_and_mode():
     mms = alignment.MMS_MODEL
-    assert alignment.align_models_for("en") == [mms, alignment.ALIGN_MODELS["en"]]
+    assert alignment.align_models_for("en") == [alignment.ALIGN_MODELS["en"], mms]  # 0.20.4
     assert alignment.align_models_for("es") == [alignment.ALIGN_MODELS["es"], mms]
     assert alignment.align_models_for("es", "mms")[0] == mms
     assert alignment.align_models_for("en", "idioma")[0] == alignment.ALIGN_MODELS["en"]
