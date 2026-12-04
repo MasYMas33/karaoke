@@ -37,16 +37,12 @@ EMIS = mu.WORK / "emisiones"
 # 04-12 11:50: «fiables» (repetidas sueltas) empata (81,4 %): arregla Villancico pero Let It Be
 # y Dani California bajan. Ahora: estribillos fiables si Whisper los oye enteros, y sueltas con
 # un margen suave en su hora de Whisper (alignment.LOOSE_MARGIN) en vez de libres.
-# 04-12 12:05: gana «0,8 con estribillos» (82,1 %, >2 s 13,9 %), pero pierde en las canciones que
-# Whisper apenas entiende (Sweet Child 0,17, Plug In Baby 0,20). Se prueba no guiar por debajo de
-# una similitud mínima (lyrics_verify.GUIDE_MIN_SIMILARITY).
-E08 = {"FIRM_RATIO": 0.8, "FIRM_UNIQUE": False}
+# 04-12 12:40: elegido 0,8 con estribillos + mínimo 0,3 (82,9 %), pero en JamendoLyrics empeora
+# 3 de 12. Se mira si «cuánto encaja con la voz» (stats match) delata las guías que estropean:
+# se imprime el encaje sin guía y con guía de cada canción.
 VARIANTS = (
     ("actual", None, {}),
-    ("0,8 con estribillos", "whisper", E08),
-    ("+ mínimo 0,25", "whisper", {**E08, "GUIDE_MIN_SIMILARITY": 0.25}),
-    ("+ mínimo 0,3", "whisper", {**E08, "GUIDE_MIN_SIMILARITY": 0.3}),
-    ("+ mínimo 0,4", "whisper", {**E08, "GUIDE_MIN_SIMILARITY": 0.4}),
+    ("whisper", "whisper", {}),
 )
 LINES: list[str] = []
 RESULTS: dict = {"canciones": []}
@@ -130,7 +126,7 @@ def main() -> None:
         except Exception as exc:  # noqa: BLE001
             say(f"  Whisper falla ({exc})")
         row = {"cancion": name, "variantes": {}}
-        parts = []
+        parts, matches = [], []
         for tag, guide, kw in VARIANTS:
             lyr = mu.to_lyrics(us["lines"], lang, with_line_times=False)
             t0 = time.perf_counter()
@@ -144,17 +140,19 @@ def main() -> None:
                     m = lyrics_verify.compare(lyr, heard)
                     if not lyrics_verify.place_lines(lyr, heard, m, margin=kw.get("margin", 1.5)):
                         say(f"  {tag}: Whisper no coincide lo bastante; sin guía")
-                alignment.align_lyrics(lyr, lp, spf, vocab, duration, active, audio=vox)
+                st_: dict = {}
+                alignment.align_lyrics(lyr, lp, spf, vocab, duration, active, audio=vox, stats=st_)
             except Exception as exc:  # noqa: BLE001
                 say(f"  {tag}: falla ({exc})")
                 continue
+            matches.append(f"{st_.get('match', 0):.3f}")
             secs[tag] += time.perf_counter() - t0
             diffs = [(w.start - r) if w.start is not None else np.nan for w, r in zip(lyr.words, truth)]
             all_d[tag] += diffs
             st = mu.stats(diffs)
             row["variantes"][tag] = st
             parts.append(f"{st.get('a_menos_de_0.3s', 0):5.1f}")
-        say(f"[{i:2}/{len(songs)}] {name[:40]:<40} " + " · ".join(parts))
+        say(f"[{i:2}/{len(songs)}] {name[:40]:<40} " + " · ".join(parts) + "   encaje " + " / ".join(matches))
         RESULTS["canciones"].append(row)
         save_report()
     say("\nColumnas: " + " · ".join(v[0] for v in VARIANTS))

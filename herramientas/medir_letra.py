@@ -291,7 +291,10 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
                 elif m == "0.17 sin seguir la voz":
                     alignment.align_lyrics(lyr, lp, spf, emitter.vocab, duration, active)
                 else:
-                    alignment.align_lyrics(lyr, lp, spf, emitter.vocab, duration, active, audio=audio)
+                    st_: dict = {}
+                    alignment.align_lyrics(lyr, lp, spf, emitter.vocab, duration, active, audio=audio, stats=st_)
+                    if v.startswith("texto"):
+                        say(f"    encaje con la voz ({v}): {st_.get('match', 0):.3f}")
                 times[m] += time.perf_counter() - t0
                 errs[(v, m)].append(onset_errors(lyr.words, song["truth"]))
             say(f"    {v:<15} " + " | ".join(f"{m}: {fmt(summary([errs[(v, m)][-1]]))}" for m in methods))
