@@ -44,6 +44,8 @@ VARIANTS = (
     ("actual", None, {}),
     ("whisper", "whisper", {}),
     ("whisper si encaja mejor", "whisper", {"GAIN": True}),  # como la app 0.20.4
+    # 04-12 13:45: si turbo entiende menos del 30 %, repetir con Whisper large-v3 (más lento)
+    ("+ grande si turbo <30 %", "whisper", {"GAIN": True, "BIG": True}),
 )
 LINES: list[str] = []
 RESULTS: dict = {"canciones": []}
@@ -149,8 +151,23 @@ def main() -> None:
                     for k, v in FIRM_DEFAULTS.items():
                         setattr(lyrics_verify, k, kw.get(k, v))
                     alignment.LOOSE_MARGIN = kw.get("LOOSE_MARGIN")
-                    m = lyrics_verify.compare(lyr, heard)
-                    if not lyrics_verify.place_lines(lyr, heard, m, margin=kw.get("margin", 1.5)):
+                    tr = heard
+                    m = lyrics_verify.compare(lyr, tr)
+                    if kw.get("BIG") and m.similarity < lyrics_verify.GUIDE_MIN_SIMILARITY:
+                        big = cache.with_name(cache.name.replace("-whisper-", "-whisper-grande-"))
+                        if big.exists():
+                            heard_big = pickle.loads(big.read_bytes())
+                        else:
+                            t1 = time.perf_counter()
+                            alignment.free_memory()
+                            heard_big = alignment.transcribe_vocals(vocals, lang, model="large-v3")
+                            big.write_bytes(pickle.dumps(heard_big))
+                            say(f"  Whisper grande: {time.perf_counter() - t1:.0f} s")
+                        m_big = lyrics_verify.compare(lyr, heard_big)
+                        say(f"  turbo entiende {m.similarity:.0%}, grande {m_big.similarity:.0%}")
+                        if m_big.similarity > m.similarity:
+                            m, tr = m_big, heard_big
+                    if not lyrics_verify.place_lines(lyr, tr, m, margin=kw.get("margin", 1.5)):
                         say(f"  {tag}: Whisper no coincide lo bastante; sin guía")
                 st_: dict = {}
                 alignment.align_lyrics(lyr, lp, spf, vocab, duration, active, audio=vox, stats=st_)
