@@ -46,3 +46,33 @@ def test_guides_keep_a_clean_alignment(monkeypatch, guide):
     alignment.align_lyrics(lyr, lp, spf, vocab, 10.0)
     for a, b in zip(ref.words, lyr.words):
         assert b.start == pytest.approx(a.start, abs=0.05), b.text
+
+
+def test_voice_pieces_cut_at_silences_and_stay_short():
+    sr = alignment.SAMPLE_RATE
+    audio = np.zeros(int(70 * sr), np.float32)
+    rng = np.random.default_rng(0)
+    for a, b in [(1, 10), (12, 20), (25, 66)]:  # el último, 41 s seguidos
+        audio[a * sr:b * sr] = rng.normal(0, 0.3, (b - a) * sr)
+    p = alignment.voice_pieces(audio)
+    assert all(b - a <= alignment.PIECE_MAX + 0.5 for a, b in p)
+    assert p[0][0] == pytest.approx(0.8, abs=0.15) and p[0][1] == pytest.approx(20.2, abs=0.15)
+    assert p[-1][1] == pytest.approx(66.2, abs=0.15)
+    voiced = sum(b - a for a, b in p)
+    assert voiced >= 9 + 8 + 41
+
+
+def test_whisper_times_are_offset_by_piece():
+    t = alignment.WhisperTranscriber.__new__(alignment.WhisperTranscriber)
+    t.device, t.batch_size = "cpu", 4
+    sr = alignment.SAMPLE_RATE
+    audio = np.zeros(int(40 * sr), np.float32)
+    audio[2 * sr:5 * sr] = 0.3
+    audio[30 * sr:33 * sr] = 0.3
+
+    def pipe(inp, batch_size, **kw):
+        return [{"chunks": [{"timestamp": (0.5, 1.5), "text": f"frase {k}"}]} for k in range(len(inp))]
+
+    t.pipe = pipe
+    segs = t(audio, "es")
+    assert [round(a, 1) for a, _b, _t in segs] == [2.3, 30.3]

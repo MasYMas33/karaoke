@@ -42,7 +42,7 @@ def main() -> None:
             continue
         key = hashlib.blake2b(f"{audio.resolve()}|{audio.stat().st_size}|o2fp16".encode(), digest_size=8).hexdigest()
         vocals = mu.WORK / "pistas" / key / "vocals.flac"
-        cache = EMIS / f"{hashlib.blake2b(str(vocals.resolve()).encode(), digest_size=8).hexdigest()}-whisper.pkl"
+        cache = EMIS / f"{hashlib.blake2b(str(vocals.resolve()).encode(), digest_size=8).hexdigest()}-whisper-frases.pkl"
         if not cache.exists():
             print(f"{name}: sin caché de Whisper")
             continue

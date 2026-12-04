@@ -737,16 +737,17 @@ class WhisperTranscriber:
         kwargs = {"task": "transcribe"}
         if language:
             kwargs["language"] = language
+        # 0.20.4: Whisper por frases. Con chunk_length_s=30 (transformers 5) los tiempos salían
+        # desplazados decenas de segundos y en frases de hasta 3 min (medido con UltraStar el
+        # 04-12); cada trozo con voz, de menos de 30 s, se transcribe aparte y su hora es exacta.
+        pieces = voice_pieces(audio)
+        inputs = [{"raw": audio[int(a * SAMPLE_RATE):int(b * SAMPLE_RATE)], "sampling_rate": SAMPLE_RATE}
+                  for a, b in pieces]
         batch = self.batch_size if self.device == "cuda" else 4
         while True:
             try:
-                out = self.pipe(
-                    {"raw": audio, "sampling_rate": SAMPLE_RATE},
-                    chunk_length_s=30,
-                    batch_size=batch,
-                    return_timestamps=True,
-                    generate_kwargs=kwargs,
-                )
+                out = self.pipe(inputs if len(inputs) > 1 else inputs[0], batch_size=batch,
+                                return_timestamps=True, generate_kwargs=kwargs)
                 break
             except Exception as exc:  # noqa: BLE001
                 # 0.20.1: sin memoria en la GPU (con el límite de gpu_memory da error en vez de
@@ -759,13 +760,48 @@ class WhisperTranscriber:
                 gpu_memory.release_separation()
                 batch = max(1, batch // 2)
                 print(f"Whisper: sin memoria en la GPU; sigue con {batch} trozo(s) a la vez")
+        outs = out if isinstance(out, list) else [out]
         segs = []
-        for ch in out.get("chunks", []):
-            a, b = ch.get("timestamp") or (None, None)
-            text = (ch.get("text") or "").strip()
-            if text and a is not None:
-                segs.append((float(a), float(b if b is not None else a + 3.0), text))
+        for (p0, p1), res in zip(pieces, outs):
+            for ch in res.get("chunks", []):
+                a, b = ch.get("timestamp") or (None, None)
+                text = (ch.get("text") or "").strip()
+                if text and a is not None:
+                    a = min(p0 + float(a), p1)
+                    b = min(p0 + float(b), p1) if b is not None else min(a + 3.0, p1)
+                    segs.append((a, max(a, b), text))
         return segs
+
+
+PIECE_MAX = 28.0  # s: Whisper escucha 30 s de una vez
+PIECE_GAP = 0.3   # s de silencio para poder cortar
+
+
+def voice_pieces(audio: np.ndarray, hop: float = 0.1) -> list[tuple[float, float]]:
+    """Trozos de menos de PIECE_MAX s, cortados en silencios, que cubren toda la voz."""
+    total = len(audio) / SAMPLE_RATE
+    act = vocal_activity(audio, hop)
+    idx = np.flatnonzero(act)
+    if idx.size == 0:
+        return [(0.0, min(total, PIECE_MAX))] if total > 0 else []
+    # tramos con voz (uniendo silencios cortos)
+    runs: list[list[float]] = []
+    for i in idx:
+        t = i * hop
+        if runs and t - runs[-1][1] <= PIECE_GAP:
+            runs[-1][1] = t + hop
+        else:
+            runs.append([t, t + hop])
+    pieces: list[list[float]] = []
+    for a, b in runs:
+        while b - a > PIECE_MAX:  # canto seguido de más de 28 s: corte a la fuerza
+            pieces.append([a, a + PIECE_MAX])
+            a += PIECE_MAX
+        if pieces and b - pieces[-1][0] <= PIECE_MAX:
+            pieces[-1][1] = b
+        else:
+            pieces.append([a, b])
+    return [(max(0.0, a - 0.2), min(total, b + 0.2)) for a, b in pieces]
 
 
 def get_transcriber(device: str, progress=None, cancel_event=None, model: str = "turbo") -> WhisperTranscriber:

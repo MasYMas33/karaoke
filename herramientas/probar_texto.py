@@ -101,7 +101,7 @@ def main() -> None:
             continue
         truth = [a for ln in us["lines"] for a, _b, _w in ln]
         heard = None
-        cache = EMIS / f"{hashlib.blake2b(str(vocals.resolve()).encode(), digest_size=8).hexdigest()}-whisper.pkl"
+        cache = EMIS / f"{hashlib.blake2b(str(vocals.resolve()).encode(), digest_size=8).hexdigest()}-whisper-frases.pkl"
         try:
             if cache.exists():
                 heard = pickle.loads(cache.read_bytes())
