@@ -1155,8 +1155,20 @@ def _align_guided(units, windows, log_probs, spf, vocab, language, duration, sta
                   offset: float = 0.0, stats: dict | None = None, window: float = GUIDE_WINDOW,
                   margin: float = GUIDE_MARGIN, weight: float = GUIDE_WEIGHT) -> float | None:
     words, bounds, prefer = [], [], []
-    for (line, ws), (s, e) in zip(units, windows):
+    firm = [i for i, (line, _ws) in enumerate(units) if not getattr(line, "loose", False)]
+    for i, ((line, ws), (s, e)) in enumerate(zip(units, windows)):
         s, e = s + offset, e + offset
+        if getattr(line, "loose", False):
+            # 0.20.4: hora dudosa: libre entre las líneas fiables de antes y de después, sin coste
+            prev = max((j for j in firm if j < i), default=None)
+            nxt = min((j for j in firm if j > i), default=None)
+            s = windows[prev][0] + offset if prev is not None else 0.0
+            e = windows[nxt][1] + offset if nxt is not None else duration
+            for w in ws:
+                words.append(w)
+                bounds.append((max(0.0, s - window), min(duration, e + window)))
+                prefer.append((s - window, e + window))
+            continue
         for w in ws:
             words.append(w)
             bounds.append((max(0.0, s - window), min(duration, e + window)))

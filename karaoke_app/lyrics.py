@@ -69,6 +69,7 @@ class Line:
     start: float | None = None
     end: float | None = None
     stanza: bool = False  # hay un cambio de estrofa antes de esta línea
+    loose: bool = False   # 0.20.4: hora poco fiable (puesta por Whisper en una línea repetida o dudosa)
 
     def update_bounds(self) -> None:
         starts = [w.start for w in self.words if w.start is not None]

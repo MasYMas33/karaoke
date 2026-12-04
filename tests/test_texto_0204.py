@@ -76,3 +76,27 @@ def test_whisper_times_are_offset_by_piece():
     t.pipe = pipe
     segs = t(audio, "es")
     assert [round(a, 1) for a, _b, _t in segs] == [2.3, 30.3]
+
+
+def test_place_lines_marks_repeated_and_unheard_lines_loose():
+    from karaoke_app import lyrics_verify
+    from karaoke_app.lyrics import Line, Lyrics
+
+    cand = from_text("hola que tal\nuooh\nme voy a casa\nuooh\nnada que ver aqui")
+    heard = Lyrics([Line("hola que tal", [Word(w) for w in "hola que tal".split()], 1.0, 2.0),
+                    Line("uooh", [Word("uooh")], 3.0, 3.5),
+                    Line("me voy a casa", [Word(w) for w in "me voy a casa".split()], 5.0, 7.0)])
+    m = lyrics_verify.compare(cand, heard)
+    assert lyrics_verify.place_lines(cand, heard, m)
+    assert [l.loose for l in cand.lines] == [False, True, False, True, True]
+
+
+def test_loose_lines_are_free_between_firm_neighbours():
+    lp, spf = fake_emissions(LYRIC, 10.0)
+    vocab = alignment.Vocab(VOCAB)
+    lyr = from_text("quiero cantar\ncontigo hoy")
+    lyr.lines[0].start, lyr.lines[0].end = 0.5, 3.0
+    lyr.lines[1].start, lyr.lines[1].end = 0.5, 1.0  # hora muy mal puesta, pero suelta
+    lyr.lines[1].loose = True
+    alignment.align_lyrics(lyr, lp, spf, vocab, 10.0)
+    assert lyr.lines[1].words[0].start == pytest.approx(6.0, abs=0.1)

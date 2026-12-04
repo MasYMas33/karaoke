@@ -31,13 +31,19 @@ EMIS = mu.WORK / "emisiones"
 # 04-12: «reparto» y «anclas» no mejoraron (81,5 % → 77-81 %). Se prueba lo que ya hace la app
 # cuando pasa Whisper: hora aproximada de cada línea según lo que oye (lyrics_verify.place_lines)
 # y luego el alineado guiado, como con un LRC.
+# 04-12 11:40: con los tiempos de Whisper arreglados, guiar todo da 79,5 % (sube en 3 canciones,
+# baja en 4 por estribillos emparejados con otra repetición). Ahora las líneas repetidas o poco
+# reconocidas van «sueltas» (solo entre sus vecinas fiables): lyrics_verify.FIRM_*.
 VARIANTS = (
     ("actual", None, {}),
-    ("whisper", "whisper", {}),
-    ("whisper margen 3", "whisper", {"margin": 3.0}),
+    ("whisper todas", "whisper", {"FIRM_RATIO": 0.0, "FIRM_UNIQUE": False}),
+    ("whisper fiables", "whisper", {}),
+    ("fiables 0,8", "whisper", {"FIRM_RATIO": 0.8}),
+    ("fiables 0,8 3pal", "whisper", {"FIRM_RATIO": 0.8, "FIRM_MIN_WORDS": 3}),
 )
 LINES: list[str] = []
 RESULTS: dict = {"canciones": []}
+FIRM_DEFAULTS: dict = {}
 
 
 def say(msg: str = "") -> None:
@@ -74,6 +80,9 @@ def main() -> None:
     separation.ROFORMER_OVERLAP = 2
     separation.DEMUCS_AUTOCAST = True
     from karaoke_app import lyrics_verify
+
+    global FIRM_DEFAULTS
+    FIRM_DEFAULTS = {k: getattr(lyrics_verify, k) for k in ("FIRM_RATIO", "FIRM_MIN_WORDS", "FIRM_UNIQUE")}
 
     songs = mu.songs_in(args.carpeta)[: args.max or None]
     say(f"Letra sin tiempos · {time.strftime('%Y-%m-%d %H:%M')} · {len(songs)} canciones · "
@@ -122,6 +131,8 @@ def main() -> None:
                 if guide == "whisper":
                     if heard is None:
                         continue
+                    for k, v in FIRM_DEFAULTS.items():
+                        setattr(lyrics_verify, k, kw.get(k, v))
                     m = lyrics_verify.compare(lyr, heard)
                     if not lyrics_verify.place_lines(lyr, heard, m, margin=kw.get("margin", 1.5)):
                         say(f"  {tag}: Whisper no coincide lo bastante; sin guía")
