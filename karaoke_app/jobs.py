@@ -618,8 +618,11 @@ class JobQueue(QObject):
 
         def keep_fast_if_better(match_slow: float) -> bool:
             if getattr(lyr, "whisper_guided", False):
-                return False  # 0.20.4: con la guía de Whisper los tiempos son mejores aunque encaje igual
-            if fast is not None and fast[1] >= alignment.AUDIO_MATCH_MIN and fast[1] >= match_slow:
+                # 0.20.4: la guía de Whisper solo se queda si la letra encaja claramente mejor
+                better_fast = fast is not None and match_slow < fast[1] + alignment.GUIDE_MIN_GAIN
+            else:
+                better_fast = fast is not None and fast[1] >= match_slow
+            if better_fast and fast[1] >= alignment.AUDIO_MATCH_MIN:
                 print(f"Letra: el repaso con Whisper no mejora ({match_slow:.0%} frente a {fast[1]:.0%}); "
                       "se queda la rápida")
                 save(fast[0], fast[1])
@@ -645,7 +648,7 @@ class JobQueue(QObject):
                             save(choice.lyrics, choice.match)
                             return
                         # 0.20.4: encaja, pero sin tiempos por línea los estribillos pueden saltar
-                        fast = (choice.lyrics, choice.match)
+                        fast = (choice.lyrics, choice.final_match)
                         lyr = copy.deepcopy(cands[choice.index])
                         if not guide_text(lyr, choice.match):
                             save(choice.lyrics, choice.match)

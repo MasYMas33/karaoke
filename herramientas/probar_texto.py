@@ -43,6 +43,7 @@ EMIS = mu.WORK / "emisiones"
 VARIANTS = (
     ("actual", None, {}),
     ("whisper", "whisper", {}),
+    ("whisper si encaja mejor", "whisper", {"GAIN": True}),  # como la app 0.20.4
 )
 LINES: list[str] = []
 RESULTS: dict = {"canciones": []}
@@ -145,6 +146,10 @@ def main() -> None:
             except Exception as exc:  # noqa: BLE001
                 say(f"  {tag}: falla ({exc})")
                 continue
+            if guide is None:
+                plain = (lyr, st_.get("match", 0.0))
+            elif kw.get("GAIN") and st_.get("match", 0.0) < plain[1] + alignment.GUIDE_MIN_GAIN:
+                lyr = plain[0]
             matches.append(f"{st_.get('match', 0):.3f}")
             secs[tag] += time.perf_counter() - t0
             diffs = [(w.start - r) if w.start is not None else np.nan for w, r in zip(lyr.words, truth)]

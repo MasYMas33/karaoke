@@ -1188,6 +1188,10 @@ LOOSE_MARGIN: float | None = None  # línea suelta: None = libre entre vecinas; 
 # repetición a 12-65 s. Medido con UltraStar el 04-12; repartir por el tiempo con voz o fijar
 # anclas sin Whisper no mejoraba.
 TEXT_WHISPER = True
+# 04-12, 32 canciones (UltraStar + JamendoLyrics): cuando la guía de Whisper estropea la letra, la
+# letra encaja peor con la voz (Quiero y Puedo 0,911 → 0,844); cuando arregla un salto, encaja
+# mejor (Villancico 0,695 → 0,800). La guía solo se acepta si el encaje sube al menos esto.
+GUIDE_MIN_GAIN = 0.005
 
 
 def _guided_offset(units, windows) -> float:
@@ -1591,6 +1595,7 @@ class Choice:
     match: float
     matches: list[float]
     fits: list[dict] = field(default_factory=list)  # medidas crudas de cada candidata
+    final_match: float = 0.0  # encaje de la elegida ya colocada (con coros aparte), como synchronize
 
 
 def _candidate_key(lyr: Lyrics) -> tuple:
@@ -1670,4 +1675,4 @@ def choose_and_sync(candidates: list[Lyrics], vocals_path: Path, language: str =
                  backing_log_probs=backing_lp, audio=audio, stats=st)
     chosen.match = matches[best]
     report(1.0, "Letra sincronizada")
-    return Choice(best, chosen, matches[best], matches, fits)
+    return Choice(best, chosen, matches[best], matches, fits, st.get("match", matches[best]))
