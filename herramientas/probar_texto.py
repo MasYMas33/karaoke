@@ -57,11 +57,15 @@ EMIS = mu.WORK / "emisiones"
 # 04-12 15:20: techo 85,4 % y >2 s 4,7 % (app 83,2 % / 12,4 %). Los errores >2 s son bloques de
 # líneas con confianza ~0 desplazados 3-40 s. «SPREAD»: repartirlos por la voz entre sus vecinas
 # bien oídas (alignment.spread_lost_lines, umbral de confianza de línea).
+# 04-12 15:40: repartir solo las de confianza <0,10/0,20 apenas toca líneas (Bohemian 20, resto 0-3)
+# y no mejora (>2 s 12,4 → 12,3 %): los bloques desplazados sí «suenan» a algo. Muchos están
+# apiñados (la intro de Bohemian: 27 palabras en 4 s mientras el comodín se come 20 s de voz).
+# «RATE»: también se reparten las líneas con más de N palabras por segundo.
 VARIANTS = (
     ("actual", None, {}),
     ("whisper si encaja mejor", "whisper", {"GAIN": True}),  # como la app 0.20.4
-    ("+ repartir perdidas 0,10", "whisper", {"GAIN": True, "SPREAD": 0.10}),
-    ("+ repartir perdidas 0,20", "whisper", {"GAIN": True, "SPREAD": 0.20}),
+    ("+ repartir apiñadas >4/s", "whisper", {"GAIN": True, "SPREAD": 0.10, "RATE": 4.0}),
+    ("+ repartir apiñadas >6/s", "whisper", {"GAIN": True, "SPREAD": 0.10, "RATE": 6.0}),
     ("techo: con hora de línea", "lineas", {}),
 )
 LINES: list[str] = []
@@ -193,7 +197,7 @@ def main() -> None:
                 lyr = plains[star][0]
             if kw.get("SPREAD"):
                 lyr = copy.deepcopy(lyr)
-                n_ = alignment.spread_lost_lines(lyr, active, conf_max=kw["SPREAD"])
+                n_ = alignment.spread_lost_lines(lyr, active, conf_max=kw["SPREAD"], rate_max=kw.get("RATE"))
                 say(f"  {tag}: {n_} líneas repartidas")
             matches.append(f"{st_.get('match', 0):.3f}")
             secs[tag] += time.perf_counter() - t0

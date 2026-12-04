@@ -120,3 +120,12 @@ def test_lost_lines_are_spread_over_the_voice_between_good_lines():
     assert w[0].start == 1.0 and w[6].start == 20.0
     # Si ya cubren la voz de su hueco, no se tocan
     assert alignment.spread_lost_lines(lyr, active) == 0
+
+
+def test_squeezed_lines_count_as_lost():
+    lyr = from_text("uno dos tres cuatro")
+    for k, w in enumerate(lyr.words):
+        w.start, w.end, w.score = 5.0 + 0.1 * k, 5.1 + 0.1 * k, 0.9
+    assert alignment._squeezed(lyr.lines[0], 4.0)          # 4 palabras en 0,4 s
+    assert not alignment._squeezed(lyr.lines[0], None)
+    assert not alignment._squeezed(lyr.lines[0], 20.0)
