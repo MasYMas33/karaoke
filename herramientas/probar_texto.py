@@ -40,12 +40,18 @@ EMIS = mu.WORK / "emisiones"
 # 04-12 12:40: elegido 0,8 con estribillos + mínimo 0,3 (82,9 %), pero en JamendoLyrics empeora
 # 3 de 12. Se mira si «cuánto encaja con la voz» (stats match) delata las guías que estropean:
 # se imprime el encaje sin guía y con guía de cada canción.
+# 04-12 14:20: Whisper large-v3 cuando turbo entiende <30 % no cambia nada (83,2 %) y tarda 200 s más.
+# Ahora: el comodín (STAR_PENALTY), lo que cuesta que la voz suene a algo que no está en la letra.
+# Se fijó en la 0.11 con LRC; sin tiempos quizá deja que una línea se vaya a otra repetición.
+# «STAR»: comodín; «BEST»: el comodín que más encaje con la voz en cada canción (variantes con STAR).
 VARIANTS = (
     ("actual", None, {}),
-    ("whisper", "whisper", {}),
+    ("comodín 0,5", None, {"STAR": 0.5}),
+    ("comodín 2", None, {"STAR": 2.0}),
+    ("comodín 3", None, {"STAR": 3.0}),
+    ("comodín según encaje", None, {"BEST": True}),
     ("whisper si encaja mejor", "whisper", {"GAIN": True}),  # como la app 0.20.4
-    # 04-12 13:45: si turbo entiende menos del 30 %, repetir con Whisper large-v3 (más lento)
-    ("+ grande si turbo <30 %", "whisper", {"GAIN": True, "BIG": True}),
+    ("comodín 2 + whisper si encaja", "whisper", {"GAIN": True, "STAR": 2.0}),
 )
 LINES: list[str] = []
 RESULTS: dict = {"canciones": []}
@@ -141,6 +147,7 @@ def main() -> None:
             say(f"  Whisper falla ({exc})")
         row = {"cancion": name, "variantes": {}}
         parts, matches = [], []
+        plains: dict = {}  # comodín -> (letra sin guía, encaje)
         for tag, guide, kw in VARIANTS:
             lyr = mu.to_lyrics(us["lines"], lang, with_line_times=False)
             t0 = time.perf_counter()
@@ -153,31 +160,23 @@ def main() -> None:
                     alignment.LOOSE_MARGIN = kw.get("LOOSE_MARGIN")
                     tr = heard
                     m = lyrics_verify.compare(lyr, tr)
-                    if kw.get("BIG") and m.similarity < lyrics_verify.GUIDE_MIN_SIMILARITY:
-                        big = cache.with_name(cache.name.replace("-whisper-", "-whisper-grande-"))
-                        if big.exists():
-                            heard_big = pickle.loads(big.read_bytes())
-                        else:
-                            t1 = time.perf_counter()
-                            alignment.free_memory()
-                            heard_big = alignment.transcribe_vocals(vocals, lang, model="large-v3")
-                            big.write_bytes(pickle.dumps(heard_big))
-                            say(f"  Whisper grande: {time.perf_counter() - t1:.0f} s")
-                        m_big = lyrics_verify.compare(lyr, heard_big)
-                        say(f"  turbo entiende {m.similarity:.0%}, grande {m_big.similarity:.0%}")
-                        if m_big.similarity > m.similarity:
-                            m, tr = m_big, heard_big
                     if not lyrics_verify.place_lines(lyr, tr, m, margin=kw.get("margin", 1.5)):
                         say(f"  {tag}: Whisper no coincide lo bastante; sin guía")
                 st_: dict = {}
-                alignment.align_lyrics(lyr, lp, spf, vocab, duration, active, audio=vox, stats=st_)
+                star = kw.get("STAR", alignment.STAR_PENALTY)
+                if kw.get("BEST"):
+                    lyr, m_ = max(plains.values(), key=lambda x: x[1])
+                    st_["match"] = m_
+                else:
+                    alignment.align_lyrics(lyr, lp, spf, vocab, duration, active, audio=vox, stats=st_,
+                                           star_penalty=star)
             except Exception as exc:  # noqa: BLE001
                 say(f"  {tag}: falla ({exc})")
                 continue
-            if guide is None:
-                plain = (lyr, st_.get("match", 0.0))
-            elif kw.get("GAIN") and st_.get("match", 0.0) < plain[1] + alignment.GUIDE_MIN_GAIN:
-                lyr = plain[0]
+            if guide is None and not kw.get("BEST"):
+                plains[star] = (lyr, st_.get("match", 0.0))
+            elif kw.get("GAIN") and st_.get("match", 0.0) < plains[star][1] + alignment.GUIDE_MIN_GAIN:
+                lyr = plains[star][0]
             matches.append(f"{st_.get('match', 0):.3f}")
             secs[tag] += time.perf_counter() - t0
             diffs = [(w.start - r) if w.start is not None else np.nan for w, r in zip(lyr.words, truth)]
