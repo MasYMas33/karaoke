@@ -25,7 +25,7 @@ import medir_ultrastar as mu  # noqa: E402  (también prepara sys.path para kara
 
 import numpy as np  # noqa: E402
 
-REPORT = HERE / "probar-texto.txt"
+REPORT = HERE / "probar-texto.txt"  # con --alineador mms: probar-texto-mms.txt
 EMIS = mu.WORK / "emisiones"
 # (etiqueta, guía, ajustes)
 # 04-12: «reparto» y «anclas» no mejoraron (81,5 % → 77-81 %). Se prueba lo que ya hace la app
@@ -60,10 +60,14 @@ def save_report() -> None:
     REPORT.with_suffix(".json").write_text(json.dumps(RESULTS, indent=1, default=float), encoding="utf-8")
 
 
+ALIGN_MODE = "auto"
+
+
 def emissions(alignment, vocals: Path, vox, lang: str):
-    key = hashlib.blake2b(f"{vocals.resolve()}|{vocals.stat().st_size}|{lang}".encode(), digest_size=8).hexdigest()
+    mode = "" if ALIGN_MODE == "auto" else f"|{ALIGN_MODE}"
+    key = hashlib.blake2b(f"{vocals.resolve()}|{vocals.stat().st_size}|{lang}{mode}".encode(), digest_size=8).hexdigest()
     f = EMIS / f"{key}.npz"
-    emitter = alignment.get_emitter(lang, alignment.pick_device("auto"))
+    emitter = alignment.get_emitter(lang, alignment.pick_device("auto"), mode=ALIGN_MODE)
     if f.exists():
         d = np.load(f)
         return d["lp"], float(d["spf"]), emitter.vocab
@@ -77,7 +81,14 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--carpeta", type=Path, required=True, help="carpeta con las canciones UltraStar")
     ap.add_argument("--max", type=int, default=0, help="como mucho estas canciones (0 = todas)")
+    ap.add_argument("--alineador", default="auto", choices=("auto", "mms", "idioma"),
+                    help="modelo de alineado (como el ajuste align_mode)")
     args = ap.parse_args()
+    global ALIGN_MODE
+    ALIGN_MODE = args.alineador
+    if ALIGN_MODE != "auto":
+        global REPORT
+        REPORT = HERE / f"probar-texto-{ALIGN_MODE}.txt"
 
     from karaoke_app import alignment, separation
 

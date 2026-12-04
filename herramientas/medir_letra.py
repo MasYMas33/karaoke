@@ -48,6 +48,7 @@ import numpy as np  # noqa: E402
 
 WORK = HERE / "_medir_letra"
 REPORT = HERE / "medicion-letra.txt"
+ALIGN_MODE = "auto"
 JAMENDO_ZIP = "https://codeload.github.com/f90/jamendolyrics/zip/refs/heads/master"
 JAMENDO_MEDIA = "https://media.githubusercontent.com/media/f90/jamendolyrics/master/"
 AUDIO_EXT = {".mp3", ".flac", ".wav", ".ogg", ".m4a"}
@@ -264,7 +265,7 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
             continue
         vocals, backing = separated(audio_path, mode)
         lang = song["lang"] or "en"
-        emitter = alignment.get_emitter(lang, alignment.pick_device(device))
+        emitter = alignment.get_emitter(lang, alignment.pick_device(device), mode=ALIGN_MODE)
         audio = alignment.load_vocals_16k(vocals)
         duration = len(audio) / alignment.SAMPLE_RATE
         active = alignment.vocal_activity(audio)
@@ -462,10 +463,13 @@ def main() -> None:
     ap.add_argument("--whisper", default="", help="turbo | large-v3 (por defecto, el de tus ajustes)")
     ap.add_argument("--rapida", type=int, default=0, metavar="OVERLAP",
                     help="separar con RoFormer con este overlap (2 o 4) y Demucs fp16 (informe aparte)")
+    ap.add_argument("--alineador", default="auto", choices=("auto", "mms", "idioma"),
+                    help="modelo de alineado en la prueba de Jamendo (como el ajuste align_mode)")
     ap.add_argument("--solo-elegir", action="store_true", help="en Jamendo, solo la prueba de elegir letra")
     args = ap.parse_args()
-    global ONLY_PICK, FAST, REPORT
+    global ONLY_PICK, FAST, REPORT, ALIGN_MODE
     ONLY_PICK = args.solo_elegir
+    ALIGN_MODE = args.alineador
     if args.rapida:
         from karaoke_app import separation
 
@@ -473,6 +477,8 @@ def main() -> None:
         separation.ROFORMER_OVERLAP = args.rapida
         separation.DEMUCS_AUTOCAST = True
         REPORT = HERE / f"medicion-letra-overlap{args.rapida}.txt"
+    if ALIGN_MODE != "auto":
+        REPORT = REPORT.with_name(REPORT.stem + f"-{ALIGN_MODE}.txt")
     if not args.carpeta and not args.jamendo:
         ap.error("indica --carpeta y/o --jamendo")
     from karaoke_app import config
