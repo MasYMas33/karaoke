@@ -251,7 +251,7 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
         picked += group[: max(1, n // 2)]
     if not picked:
         picked = songs[:n]
-    variants = [] if ONLY_PICK else ["texto", "lrc exacto", "lrc impreciso", "lrc desplazado"]
+    variants = [] if ONLY_PICK else ["texto", "texto + whisper", "lrc exacto", "lrc impreciso", "lrc desplazado"]
     methods = ["0.16", "0.17 sin seguir la voz", "0.17"]
     errs = {(v, m): [] for v in variants for m in methods}
     times = {m: 0.0 for m in methods}
@@ -269,9 +269,19 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
         duration = len(audio) / alignment.SAMPLE_RATE
         active = alignment.vocal_activity(audio)
         lp, spf = emitter(audio)
+        heard = None
+        if "texto + whisper" in variants:  # 0.20.4: como la app con una letra sin tiempos
+            from karaoke_app import lyrics_verify
+
+            alignment.free_memory()
+            heard = alignment.transcribe_vocals(vocals, lang, device, model="turbo")
         song_rng = random.Random(si)
         for v in variants:
-            base_lyr = lrc_variant(song["lyrics"], v, song_rng)
+            base_lyr = lrc_variant(song["lyrics"], "texto" if v == "texto + whisper" else v, song_rng)
+            if v == "texto + whisper":
+                m_ = lyrics_verify.compare(base_lyr, heard)
+                placed = lyrics_verify.place_lines(base_lyr, heard, m_)
+                say(f"    Whisper reconoce {m_.similarity:.0%} de la letra{'' if placed else ' (no guía)'}")
             for m in methods:
                 lyr = copy.deepcopy(base_lyr)
                 lyr.language = lang
