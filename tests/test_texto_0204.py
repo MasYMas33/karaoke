@@ -81,3 +81,23 @@ def test_whisper_that_barely_understands_does_not_guide():
     assert m.similarity < lyrics_verify.GUIDE_MIN_SIMILARITY
     assert not lyrics_verify.place_lines(cand, heard, m)
     assert not cand.has_line_times()
+
+
+def test_whisper_retry_after_oom_gets_fresh_audio(monkeypatch):
+    from karaoke_app import gpu_memory
+
+    monkeypatch.setattr(gpu_memory, "release_separation", lambda: True)
+    t = alignment.WhisperTranscriber.__new__(alignment.WhisperTranscriber)
+    t.device, t.batch_size = "cuda", 8
+    calls = []
+
+    def pipe(inp, batch_size, **kw):
+        inp.pop("raw")  # como el pipeline de transformers
+        calls.append(batch_size)
+        if len(calls) == 1:
+            raise RuntimeError("CUDA out of memory. Tried to allocate 1.00 GiB")
+        return {"chunks": [{"timestamp": (0.0, 0.5), "text": "hola"}]}
+
+    t.pipe = pipe
+    audio = np.full(alignment.SAMPLE_RATE * 2, 0.3, np.float32)
+    assert [x[2] for x in t(audio, "es")] == ["hola"] and calls == [8, 4]

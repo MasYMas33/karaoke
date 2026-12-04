@@ -66,8 +66,8 @@ ALIGN_MODE = "auto"
 
 
 def emissions(alignment, vocals: Path, vox, lang: str):
-    mode = "" if ALIGN_MODE == "auto" else f"|{ALIGN_MODE}"
-    key = hashlib.blake2b(f"{vocals.resolve()}|{vocals.stat().st_size}|{lang}{mode}".encode(), digest_size=8).hexdigest()
+    model = alignment.align_model_for(lang, ALIGN_MODE)  # la caché va por modelo, no por modo
+    key = hashlib.blake2b(f"{vocals.resolve()}|{vocals.stat().st_size}|{lang}|{model}".encode(), digest_size=8).hexdigest()
     f = EMIS / f"{key}.npz"
     emitter = alignment.get_emitter(lang, alignment.pick_device("auto"), mode=ALIGN_MODE)
     if f.exists():

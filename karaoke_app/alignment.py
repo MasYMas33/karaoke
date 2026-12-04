@@ -744,10 +744,12 @@ class WhisperTranscriber:
         # desplazados decenas de segundos y en frases de hasta 3 min (medido con UltraStar el
         # 04-12); cada trozo con voz, de menos de 30 s, se transcribe aparte y su hora es exacta.
         pieces = voice_pieces(audio)
-        inputs = [{"raw": audio[int(a * SAMPLE_RATE):int(b * SAMPLE_RATE)], "sampling_rate": SAMPLE_RATE}
-                  for a, b in pieces]
         batch = self.batch_size if self.device == "cuda" else 4
         while True:
+            # Nuevos en cada intento: el pipeline vacía los dict que recibe (si no, el reintento
+            # tras quedarse sin memoria fallaba con «the dict needs to contain a "raw" key»)
+            inputs = [{"raw": audio[int(a * SAMPLE_RATE):int(b * SAMPLE_RATE)], "sampling_rate": SAMPLE_RATE}
+                      for a, b in pieces]
             try:
                 out = self.pipe(inputs if len(inputs) > 1 else inputs[0], batch_size=batch,
                                 return_timestamps=True, generate_kwargs=kwargs)
