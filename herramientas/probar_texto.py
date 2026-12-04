@@ -48,16 +48,20 @@ EMIS = mu.WORK / "emisiones"
 # Pero con la guía de Whisper, align_lyrics «corrige» un desfase de +1,7 a +2,7 s en 11 canciones:
 # place_lines pone cada línea 1,5 s antes de lo que oye Whisper y _guided_offset lo toma por un LRC
 # desplazado. «NOOFFSET»: sin esa corrección.
+# 04-12 15:00: el comodín no ayuda (0,5: 82,8 %; 2: 82,7 %; 3: 81,9 %; el de más encaje: 82,2 %).
+# Sin la «corrección» de desfase de la guía de Whisper: igual (83,2 %) y más rápido; ya en la app.
+# 04-12 15:10: ¿cuánto falta por colocar mal las líneas y cuánto por el oído de la IA? «techo»: la
+# app recibe la hora real de cada línea (UltraStar). Lo que falla con ella es del oído (entrenar).
+# Las líneas a más de 2 s de su sitio (como la app) se listan en probar-texto-lineas.txt.
 VARIANTS = (
     ("actual", None, {}),
     ("whisper si encaja mejor", "whisper", {"GAIN": True}),  # como la app 0.20.4
-    ("whisper si encaja, sin desfase", "whisper", {"GAIN": True, "NOOFFSET": True}),
-    ("sin desfase, margen 0,6", "whisper", {"GAIN": True, "NOOFFSET": True, "margin": 0.6}),
+    ("techo: con hora de línea", "lineas", {}),
 )
 LINES: list[str] = []
 RESULTS: dict = {"canciones": []}
 FIRM_DEFAULTS: dict = {}
-GUIDED_OFFSET = None
+JUMPS: list[str] = []
 
 
 def say(msg: str = "") -> None:
@@ -106,8 +110,6 @@ def main() -> None:
     separation.DEMUCS_AUTOCAST = True
     from karaoke_app import lyrics_verify
 
-    global GUIDED_OFFSET
-    GUIDED_OFFSET = alignment._guided_offset
 
     global FIRM_DEFAULTS
     FIRM_DEFAULTS = {k: getattr(lyrics_verify, k) for k in ("FIRM_RATIO", "FIRM_MIN_WORDS", "FIRM_UNIQUE", "GUIDE_MIN_SIMILARITY")}
@@ -154,7 +156,7 @@ def main() -> None:
         parts, matches = [], []
         plains: dict = {}  # comodín -> (letra sin guía, encaje)
         for tag, guide, kw in VARIANTS:
-            lyr = mu.to_lyrics(us["lines"], lang, with_line_times=False)
+            lyr = mu.to_lyrics(us["lines"], lang, with_line_times=guide == "lineas")
             t0 = time.perf_counter()
             try:
                 if guide == "whisper":
@@ -165,10 +167,10 @@ def main() -> None:
                     alignment.LOOSE_MARGIN = kw.get("LOOSE_MARGIN")
                     tr = heard
                     m = lyrics_verify.compare(lyr, tr)
-                    if not lyrics_verify.place_lines(lyr, tr, m, margin=kw.get("margin", 1.5)):
+                    lyr.whisper_guided = lyrics_verify.place_lines(lyr, tr, m, margin=kw.get("margin", 1.5))
+                    if not lyr.whisper_guided:
                         say(f"  {tag}: Whisper no coincide lo bastante; sin guía")
                 st_: dict = {}
-                alignment._guided_offset = (lambda *_a: 0.0) if kw.get("NOOFFSET") else GUIDED_OFFSET
                 star = kw.get("STAR", alignment.STAR_PENALTY)
                 if kw.get("BEST"):
                     lyr, m_ = max(plains.values(), key=lambda x: x[1])
@@ -190,6 +192,16 @@ def main() -> None:
             st = mu.stats(diffs)
             row["variantes"][tag] = st
             parts.append(f"{st.get('a_menos_de_0.3s', 0):5.1f}")
+            if kw.get("GAIN"):  # líneas de la app a más de 2 s: ¿salto de línea o palabras sueltas?
+                k = 0
+                for li, ln in enumerate(us["lines"]):
+                    d = diffs[k:k + len(ln)]
+                    k += len(ln)
+                    bad = [x for x in d if not np.isnan(x) and abs(x) > 2]
+                    if bad:
+                        JUMPS.append(f"{name[:30]:<30} línea {li + 1:3} a {ln[0][0]:6.1f} s · "
+                                     f"{len(bad)}/{len(ln)} palabras · {np.median(bad):+7.1f} s · "
+                                     + " ".join(w for *_x, w in ln)[:50])
         say(f"[{i:2}/{len(songs)}] {name[:40]:<40} " + " · ".join(parts) + "   encaje " + " / ".join(matches))
         RESULTS["canciones"].append(row)
         save_report()
@@ -203,7 +215,8 @@ def main() -> None:
         st["mas_de_2s"] = round(float((d > 2).mean()) * 100, 1) if d.size else 0.0
         say(f"{tag:<24} {mu.fmt(st)} · >2 s {st['mas_de_2s']:.1f} % · {secs[tag]:.0f} s")
     save_report()
-    say(f"Informe: {REPORT}")
+    REPORT.with_name(REPORT.stem + "-lineas.txt").write_text("\n".join(JUMPS) + "\n", encoding="utf-8")
+    say(f"Informe: {REPORT} (y {REPORT.stem}-lineas.txt)")
 
 
 if __name__ == "__main__":
