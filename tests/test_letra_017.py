@@ -324,3 +324,13 @@ def test_doubtful_lyrics_go_slow_with_notice_and_keep_the_better(libdir, monkeyp
 def test_slow_pass_estimate():
     assert alignment.slow_pass_seconds(240, "turbo") == 20
     assert alignment.slow_pass_seconds(240, "large-v3") == 50
+
+
+def test_whisper_guided_lines_are_not_taken_for_a_shifted_lrc(capsys):
+    """0.20.4: con la guía de Whisper las líneas empiezan antes a propósito; no es un desfase."""
+    truth = [(w, a + 3.0, b + 3.0) for w, a, b in TRUTH] + [("uno", 20.0, 20.4), ("dos", 20.6, 21.0)]
+    lp, spf = fake_emissions(truth, 30.0)
+    lyr = lrc([(2.0, "Quiero cantar"), (9.0, "Contigo hoy"), (14.0, "Bailar siempre"), (17.0, "Uno dos")])
+    lyr.whisper_guided = True
+    alignment.align_lyrics(lyr, lp, spf, VOC, 30.0)
+    assert "desplazados" not in capsys.readouterr().out

@@ -1287,7 +1287,9 @@ def align_lyrics(lyrics: Lyrics, log_probs: np.ndarray, sec_per_frame: float, vo
                               stats=main_stats)
         if score is not None:
             done = True
-            offset = _guided_offset(units, windows)
+            # Con la guía de Whisper cada línea empieza 1,5 s antes de lo oído (place_lines): eso no es
+            # un LRC desplazado (04-12: se «corregía» +1,7-2,7 s en 10 de 16 canciones, sin ganar nada)
+            offset = 0.0 if getattr(lyrics, "whisper_guided", False) else _guided_offset(units, windows)
             if offset:
                 first = _snapshot(lead)
                 again_stats: dict = {}
