@@ -34,12 +34,16 @@ EMIS = mu.WORK / "emisiones"
 # 04-12 11:40: con los tiempos de Whisper arreglados, guiar todo da 79,5 % (sube en 3 canciones,
 # baja en 4 por estribillos emparejados con otra repetición). Ahora las líneas repetidas o poco
 # reconocidas van «sueltas» (solo entre sus vecinas fiables): lyrics_verify.FIRM_*.
+# 04-12 11:50: «fiables» (repetidas sueltas) empata (81,4 %): arregla Villancico pero Let It Be
+# y Dani California bajan. Ahora: estribillos fiables si Whisper los oye enteros, y sueltas con
+# un margen suave en su hora de Whisper (alignment.LOOSE_MARGIN) en vez de libres.
 VARIANTS = (
     ("actual", None, {}),
     ("whisper todas", "whisper", {"FIRM_RATIO": 0.0, "FIRM_UNIQUE": False}),
-    ("whisper fiables", "whisper", {}),
-    ("fiables 0,8", "whisper", {"FIRM_RATIO": 0.8}),
-    ("fiables 0,8 3pal", "whisper", {"FIRM_RATIO": 0.8, "FIRM_MIN_WORDS": 3}),
+    ("0,8 con estribillos", "whisper", {"FIRM_RATIO": 0.8, "FIRM_UNIQUE": False}),
+    ("1,0 con estribillos", "whisper", {"FIRM_RATIO": 1.0, "FIRM_UNIQUE": False}),
+    ("0,8 + suaves 4 s", "whisper", {"FIRM_RATIO": 0.8, "FIRM_UNIQUE": False, "LOOSE_MARGIN": 4.0}),
+    ("0,8 únicas + suaves 4 s", "whisper", {"FIRM_RATIO": 0.8, "LOOSE_MARGIN": 4.0}),
 )
 LINES: list[str] = []
 RESULTS: dict = {"canciones": []}
@@ -133,6 +137,7 @@ def main() -> None:
                         continue
                     for k, v in FIRM_DEFAULTS.items():
                         setattr(lyrics_verify, k, kw.get(k, v))
+                    alignment.LOOSE_MARGIN = kw.get("LOOSE_MARGIN")
                     m = lyrics_verify.compare(lyr, heard)
                     if not lyrics_verify.place_lines(lyr, heard, m, margin=kw.get("margin", 1.5)):
                         say(f"  {tag}: Whisper no coincide lo bastante; sin guía")

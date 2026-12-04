@@ -1164,10 +1164,12 @@ def _align_guided(units, windows, log_probs, spf, vocab, language, duration, sta
             nxt = min((j for j in firm if j > i), default=None)
             s = windows[prev][0] + offset if prev is not None else 0.0
             e = windows[nxt][1] + offset if nxt is not None else duration
+            own_s, own_e = windows[i][0] + offset, windows[i][1] + offset
             for w in ws:
                 words.append(w)
                 bounds.append((max(0.0, s - window), min(duration, e + window)))
-                prefer.append((s - window, e + window))
+                prefer.append((s - window, e + window) if LOOSE_MARGIN is None
+                              else (own_s - LOOSE_MARGIN, own_e + LOOSE_MARGIN))
             continue
         for w in ws:
             words.append(w)
@@ -1178,6 +1180,8 @@ def _align_guided(units, windows, log_probs, spf, vocab, language, duration, sta
     return _align_words(words, log_probs, 0, log_probs.shape[0], spf, vocab, language, star_penalty,
                         bounds=bounds, prefer=prefer, prior_weight=weight, stats=stats)
 
+
+LOOSE_MARGIN: float | None = None  # línea suelta: None = libre entre vecinas; s = margen sin coste en su hora
 
 # 0.20.4 (en pruebas): letra sin tiempos. Alineada de una pasada, una línea corta o repetida
 # («ooh», un estribillo) puede irse a otra aparición igual a 12-65 s (medido con UltraStar el 03-12).
