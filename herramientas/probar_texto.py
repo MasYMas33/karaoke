@@ -37,13 +37,16 @@ EMIS = mu.WORK / "emisiones"
 # 04-12 11:50: «fiables» (repetidas sueltas) empata (81,4 %): arregla Villancico pero Let It Be
 # y Dani California bajan. Ahora: estribillos fiables si Whisper los oye enteros, y sueltas con
 # un margen suave en su hora de Whisper (alignment.LOOSE_MARGIN) en vez de libres.
+# 04-12 12:05: gana «0,8 con estribillos» (82,1 %, >2 s 13,9 %), pero pierde en las canciones que
+# Whisper apenas entiende (Sweet Child 0,17, Plug In Baby 0,20). Se prueba no guiar por debajo de
+# una similitud mínima (lyrics_verify.GUIDE_MIN_SIMILARITY).
+E08 = {"FIRM_RATIO": 0.8, "FIRM_UNIQUE": False}
 VARIANTS = (
     ("actual", None, {}),
-    ("whisper todas", "whisper", {"FIRM_RATIO": 0.0, "FIRM_UNIQUE": False}),
-    ("0,8 con estribillos", "whisper", {"FIRM_RATIO": 0.8, "FIRM_UNIQUE": False}),
-    ("1,0 con estribillos", "whisper", {"FIRM_RATIO": 1.0, "FIRM_UNIQUE": False}),
-    ("0,8 + suaves 4 s", "whisper", {"FIRM_RATIO": 0.8, "FIRM_UNIQUE": False, "LOOSE_MARGIN": 4.0}),
-    ("0,8 únicas + suaves 4 s", "whisper", {"FIRM_RATIO": 0.8, "LOOSE_MARGIN": 4.0}),
+    ("0,8 con estribillos", "whisper", E08),
+    ("+ mínimo 0,25", "whisper", {**E08, "GUIDE_MIN_SIMILARITY": 0.25}),
+    ("+ mínimo 0,3", "whisper", {**E08, "GUIDE_MIN_SIMILARITY": 0.3}),
+    ("+ mínimo 0,4", "whisper", {**E08, "GUIDE_MIN_SIMILARITY": 0.4}),
 )
 LINES: list[str] = []
 RESULTS: dict = {"canciones": []}
@@ -86,7 +89,7 @@ def main() -> None:
     from karaoke_app import lyrics_verify
 
     global FIRM_DEFAULTS
-    FIRM_DEFAULTS = {k: getattr(lyrics_verify, k) for k in ("FIRM_RATIO", "FIRM_MIN_WORDS", "FIRM_UNIQUE")}
+    FIRM_DEFAULTS = {k: getattr(lyrics_verify, k) for k in ("FIRM_RATIO", "FIRM_MIN_WORDS", "FIRM_UNIQUE", "GUIDE_MIN_SIMILARITY")}
 
     songs = mu.songs_in(args.carpeta)[: args.max or None]
     say(f"Letra sin tiempos · {time.strftime('%Y-%m-%d %H:%M')} · {len(songs)} canciones · "

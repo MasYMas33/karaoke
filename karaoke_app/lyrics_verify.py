@@ -90,6 +90,7 @@ def word_times(transcript: Lyrics) -> list[float]:
 FIRM_RATIO = 0.6     # parte de las palabras de la línea que Whisper ha de reconocer para fiarse
 FIRM_MIN_WORDS = 1
 FIRM_UNIQUE = True   # las líneas repetidas nunca son fiables
+GUIDE_MIN_SIMILARITY = 0.0  # si Whisper entiende menos de esto de la letra, sus tiempos no guían
 
 
 def place_lines(candidate: Lyrics, transcript: Lyrics, match: Match, margin: float = 1.5) -> bool:
@@ -97,6 +98,8 @@ def place_lines(candidate: Lyrics, transcript: Lyrics, match: Match, margin: flo
 
     Devuelve False si no hay suficientes coincidencias para fiarse (se alineará la canción entera).
     """
+    if match.similarity < GUIDE_MIN_SIMILARITY:
+        return False
     times = word_times(transcript)
     starts: list[float | None] = []
     firm: list[bool] = []
