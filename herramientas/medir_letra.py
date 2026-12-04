@@ -297,6 +297,12 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
                         say(f"    encaje con la voz ({v}): {st_.get('match', 0):.3f}")
                 times[m] += time.perf_counter() - t0
                 errs[(v, m)].append(onset_errors(lyr.words, song["truth"]))
+                if m == "0.17" and v == "texto":
+                    plain = (errs[(v, m)][-1], st_.get("match", 0.0))
+                if m == "0.17" and v == "texto + whisper":  # 0.20.4: la guía solo si encaja mejor
+                    keep = st_.get("match", 0.0) >= plain[1] + alignment.GUIDE_MIN_GAIN
+                    errs.setdefault(("texto + whisper si encaja", m), []).append(
+                        errs[(v, m)][-1] if keep else plain[0])
             say(f"    {v:<15} " + " | ".join(f"{m}: {fmt(summary([errs[(v, m)][-1]]))}" for m in methods))
         # Elegir la letra: la buena frente a la de otras 3 canciones del mismo idioma
         others = [s for s in songs if s is not song and s["lang"] == song["lang"]]
@@ -318,6 +324,9 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
         say(f"    elegir letra: buena {scores[0]:.2f} · otras {', '.join(f'{x:.2f}' for x in scores[1:])}")
         say(f"      crudo: buena {raws[0]} · otras {raws[1:]}")
     say("\nRESUMEN JamendoLyrics (inicio de cada palabra frente a lo medido a mano)")
+    if ("texto + whisper si encaja", "0.17") in errs:
+        say(f"  texto + whisper si encaja (0.17, como la app 0.20.4): "
+            f"{fmt(summary(errs[('texto + whisper si encaja', '0.17')]))}")
     for v in variants:
         say(f"  {v}")
         for m in methods:
