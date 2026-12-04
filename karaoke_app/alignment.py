@@ -1183,75 +1183,11 @@ def _align_guided(units, windows, log_probs, spf, vocab, language, duration, sta
 
 LOOSE_MARGIN: float | None = None  # línea suelta: None = libre entre vecinas; s = margen sin coste en su hora
 
-# 0.20.4 (en pruebas): letra sin tiempos. Alineada de una pasada, una línea corta o repetida
-# («ooh», un estribillo) puede irse a otra aparición igual a 12-65 s (medido con UltraStar el 03-12).
-# Se le da una hora orientativa a cada línea y alejarse mucho de ella cuesta:
-# - "reparto": las líneas repartidas por el tiempo con voz según sus letras;
-# - "anclas": primero sin guía; las líneas seguras y cerca del reparto quedan como anclas y el
-#   resto se reparte entre ellas; luego se repite con esa guía.
-TEXT_GUIDE: str | None = None
-TEXT_MARGIN = 12.0   # s sin coste alrededor de la hora del reparto
-TEXT_WINDOW = 45.0   # s como mucho fuera de esa hora
-TEXT_WEIGHT = 0.5    # coste por segundo fuera del margen, una vez por palabra
-ANCHOR_CONF = 0.5    # confianza mínima de una línea para servir de ancla
-ANCHOR_MARGIN = 2.0
-ANCHOR_WINDOW = 20.0
-ANCHOR_WEIGHT = 1.0
-
-
-def _line_sizes(units) -> list[int]:
-    return [max(1, sum(len(w.text) for w in ws)) for _line, ws in units]
-
-
-def _spread(sizes: list[int], a: float, b: float, active: np.ndarray | None,
-            hop: float = 0.1) -> list[tuple[float, float]]:
-    """Reparte líneas (por su tamaño) entre a y b segundos, solo por el tiempo en que hay voz."""
-    i0, i1 = int(a / hop), max(int(a / hop) + 1, int(np.ceil(b / hop)))
-    act = active[i0:i1].astype(float) if active is not None and active[i0:i1].any() else np.ones(i1 - i0)
-    cum = np.concatenate([[0.0], np.cumsum(act)])
-    total = cum[-1]
-    edges = np.concatenate([[0], np.cumsum(sizes)]) / max(1, sum(sizes)) * total
-
-    def at(v: float) -> float:
-        return a + float(np.searchsorted(cum, v, side="left")) * hop
-
-    out = []
-    for k in range(len(sizes)):
-        s = at(edges[k] + (1e-6 if edges[k + 1] > edges[k] else 0))
-        out.append((s, max(s + 0.3, at(edges[k + 1]))))
-    return out
-
-
-def _anchor_windows(units, even, duration, active) -> list[tuple[float, float]]:
-    """Las líneas seguras de la primera pasada (y cerca del reparto) fijan la guía de las demás."""
-    sizes = _line_sizes(units)
-    n = len(units)
-    anchors: dict[int, tuple[float, float]] = {}
-    last = -1.0
-    for i, (_line, ws) in enumerate(units):
-        sc = [w.score for w in ws if w.score is not None]
-        if not ws or ws[0].start is None or ws[-1].end is None or not sc:
-            continue
-        s, e = ws[0].start, ws[-1].end
-        if np.mean(sc) >= ANCHOR_CONF and abs(s - even[i][0]) <= TEXT_MARGIN and s >= last:
-            anchors[i] = (s, e)
-            last = e
-    out: list[tuple[float, float] | None] = [anchors.get(i) for i in range(n)]
-    i = 0
-    while i < n:
-        if out[i] is not None:
-            i += 1
-            continue
-        j = i
-        while j < n and out[j] is None:
-            j += 1
-        a = out[i - 1][1] if i > 0 else even[i][0]
-        b = out[j][0] if j < n else even[j - 1][1]
-        if b <= a:
-            b = a + 0.3 * (j - i)
-        out[i:j] = _spread(sizes[i:j], a, min(duration, b), active)
-        i = j
-    return out  # type: ignore[return-value]
+# 0.20.4: una letra sin tiempos por línea se coloca con la ayuda de Whisper aunque ya encaje
+# (jobs.guide_text): alineada de una pasada, un estribillo o un «ooh» puede saltar a otra
+# repetición a 12-65 s. Medido con UltraStar el 04-12; repartir por el tiempo con voz o fijar
+# anclas sin Whisper no mejoraba.
+TEXT_WHISPER = True
 
 
 def _guided_offset(units, windows) -> float:
@@ -1354,24 +1290,6 @@ def align_lyrics(lyrics: Lyrics, log_probs: np.ndarray, sec_per_frame: float, vo
                     main_stats = again_stats
                     print(f"Letra: los tiempos del LRC van {offset:+.2f} s desplazados; se corrigen")
             fill_missing(lead, max(0.0, windows[0][0] - GUIDE_WINDOW), duration)
-            if progress:
-                progress(1.0)
-    if not timed and TEXT_GUIDE in ("reparto", "anclas") and lead:
-        if check_cancel:
-            check_cancel()
-        seg = make_segments(lyrics, duration, active)[0]
-        even = _spread(_line_sizes(units), seg.start, seg.end, active)
-        windows, kw = even, {"window": TEXT_WINDOW, "margin": TEXT_MARGIN, "weight": TEXT_WEIGHT}
-        if TEXT_GUIDE == "anclas":
-            _align_segments(lyrics, flags, log_probs, spf, vocab, language, duration, active,
-                            star_penalty, None, check_cancel)
-            windows = _anchor_windows(units, even, duration, active)
-            kw = {"window": ANCHOR_WINDOW, "margin": ANCHOR_MARGIN, "weight": ANCHOR_WEIGHT}
-        main_stats = {}
-        if _align_guided(units, windows, log_probs, spf, vocab, language, duration, star_penalty,
-                         stats=main_stats, **kw) is not None:
-            done = True
-            fill_missing(lead, seg.start, duration)
             if progress:
                 progress(1.0)
     if not done:

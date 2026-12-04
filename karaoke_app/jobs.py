@@ -546,6 +546,8 @@ class JobQueue(QObject):
         0.17.1: si la rápida encaja pero con dudas (menos de AUDIO_MATCH_SURE), se repasa con
         Whisper avisando de que tardará más, y se queda la que mejor encaje de las dos.
         """
+        import copy
+
         from . import alignment, lyrics_local, lyrics_search, lyrics_verify
         from .lyrics import detect_language, from_text, parse_lrc
 
@@ -598,7 +600,25 @@ class JobQueue(QObject):
             emit(frac, msg)
             self.slow_notice.emit(song_id, msg)
 
+        def guide_text(text_lyr, match: float) -> bool:
+            """0.20.4: letra sin tiempos que ya encaja: Whisper dice más o menos dónde va cada
+            línea para que un estribillo o un «ooh» no salte a otra repetición (medido con
+            UltraStar el 04-12). False si Whisper no la reconoce lo bastante."""
+            secs = alignment.slow_pass_seconds(song.duration, st.whisper_model)
+            msg = f"Letra sin tiempos: comprobando con Whisper dónde va cada línea (unos {secs} s más)…"
+            print(f"Letra: encaja un {match:.0%}; {msg}")
+            emit(0.05, msg)
+            self.slow_notice.emit(song_id, msg)
+            m = lyrics_verify.compare(text_lyr, heard())
+            text_lyr.match = m.similarity
+            text_lyr.whisper_guided = lyrics_verify.place_lines(text_lyr, transcript, m)
+            if not text_lyr.whisper_guided:
+                print(f"Letra: Whisper la reconoce un {m.similarity:.0%}; se queda la colocada sin guía")
+            return text_lyr.whisper_guided
+
         def keep_fast_if_better(match_slow: float) -> bool:
+            if getattr(lyr, "whisper_guided", False):
+                return False  # 0.20.4: con la guía de Whisper los tiempos son mejores aunque encaje igual
             if fast is not None and fast[1] >= alignment.AUDIO_MATCH_MIN and fast[1] >= match_slow:
                 print(f"Letra: el repaso con Whisper no mejora ({match_slow:.0%} frente a {fast[1]:.0%}); "
                       "se queda la rápida")
@@ -609,6 +629,7 @@ class JobQueue(QObject):
         lyr = None if force_transcribe else song.load_lyrics()
         if lyr is not None and not lyr.words:
             lyr = None
+        loaded = lyr is not None
         if lyr is None and not force_transcribe:
             cands, bonus = self._lyrics_candidates(song, verify, emit, lyrics_local, lyrics_search,
                                                    parse_lrc, from_text)
@@ -620,35 +641,44 @@ class JobQueue(QObject):
                     print(f"Letra: {len(cands)} candidata(s); la mejor encaja un {choice.match:.0%} "
                           f"con la voz ({', '.join(f'{m:.0%}' for m in choice.matches)})")
                     if choice.match >= alignment.AUDIO_MATCH_SURE:
-                        save(choice.lyrics, choice.match)
-                        return
-                    fast = (choice.lyrics, choice.match)
-                    go_slow(choice.match, 0.05)
-            lyr = self._pick_lyrics(song, cands, bonus, verify, heard, lyrics_verify)
+                        if choice.lyrics.has_line_times() or not alignment.TEXT_WHISPER:
+                            save(choice.lyrics, choice.match)
+                            return
+                        # 0.20.4: encaja, pero sin tiempos por línea los estribillos pueden saltar
+                        fast = (choice.lyrics, choice.match)
+                        lyr = copy.deepcopy(cands[choice.index])
+                        if not guide_text(lyr, choice.match):
+                            save(choice.lyrics, choice.match)
+                            return
+                    else:
+                        fast = (choice.lyrics, choice.match)
+                        go_slow(choice.match, 0.05)
+            if lyr is None:
+                lyr = self._pick_lyrics(song, cands, bonus, verify, heard, lyrics_verify)
             if lyr is not None:
                 lyr.language = language or lyr.language or detect_language(lyr.text)
                 self.library.save_lyrics(song_id, lyr)
                 self.library.set_lyrics_status(song_id, lib.LYR_WORKING)
                 self.status_changed.emit(song_id)
-        elif lyr is not None and verify and not lyr.has_line_times():
+        elif loaded and verify and not lyr.has_line_times():
             # Letra pegada a mano. 0.17: primero se coloca directamente sobre la voz; solo si
             # encaja poco se usa Whisper para saber más o menos dónde va cada línea.
-            import copy
-
             direct = copy.deepcopy(lyr)
             stats: dict = {}
             result = alignment.synchronize(
                 song.vocals_path, direct, language=language or lyr.language, device_pref=st.device,
                 progress=span(0.0, 0.45), cancel_event=self._cancel, whisper_model=st.whisper_model,
                 align_mode=align_mode, backing_path=backing, stats=stats)
-            if stats.get("match", 0.0) >= alignment.AUDIO_MATCH_SURE:
-                save(result, stats["match"])
-                return
             fast = (result, stats.get("match", 0.0))
-            go_slow(fast[1], 0.05)
-            m = lyrics_verify.compare(lyr, heard())
-            lyr.match = m.similarity
-            lyrics_verify.place_lines(lyr, transcript, m)
+            if fast[1] >= alignment.AUDIO_MATCH_SURE:
+                if not alignment.TEXT_WHISPER or not guide_text(lyr, fast[1]):
+                    save(result, fast[1])
+                    return
+            else:
+                go_slow(fast[1], 0.05)
+                m = lyrics_verify.compare(lyr, heard())
+                lyr.match = m.similarity
+                lyr.whisper_guided = lyrics_verify.place_lines(lyr, transcript, m)
 
         if not stems:
             # Sin la pista de voz no se puede sincronizar: se queda con la letra encontrada
@@ -733,7 +763,7 @@ class JobQueue(QObject):
             return None
         chosen.match = m.similarity
         if not chosen.has_line_times():
-            lyrics_verify.place_lines(chosen, tr, m)
+            chosen.whisper_guided = lyrics_verify.place_lines(chosen, tr, m)
         else:
             # LRC de otra edición de la canción: todas las líneas desplazadas lo mismo (el
             # alineado guiado de la 0.17 también lo detecta, pero ya que Whisper ha escuchado…)

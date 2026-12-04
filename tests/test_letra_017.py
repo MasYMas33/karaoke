@@ -245,10 +245,18 @@ def test_lyrics_job_picks_lyrics_with_the_aligner_and_skips_whisper(libdir, monk
         lyrics_search.LyricsResult("lyrics.ovh", "Tema", "Grupo", plain="Quiero cantar\nContigo hoy\nBailar siempre"),
     ])
 
-    def no_whisper(*a, **k):
-        raise AssertionError("no hace falta Whisper")
+    # 0.20.4: la letra elegida no trae tiempos por línea: Whisper solo dice dónde va cada línea
+    from karaoke_app.lyrics import Line, Lyrics
 
-    monkeypatch.setattr(alignment, "transcribe_vocals", no_whisper)
+    heard = []
+
+    def whisper(*a, **k):
+        heard.append(1)
+        return Lyrics([Line(" ".join(w for w, *_t in TRUTH[i:i + 2]),
+                            [Word(w) for w, *_t in TRUTH[i:i + 2]], TRUTH[i][1], TRUTH[i + 1][2])
+                       for i in (0, 2, 4)], "es", "transcripcion")
+
+    monkeypatch.setattr(alignment, "transcribe_vocals", whisper)
     monkeypatch.setattr(alignment, "get_emitter", lambda *a, **k: FakeEmitter(TRUTH))
     q = jobs_mod.JobQueue(library, config.Settings())
     q.enqueue_lyrics(song.id)
@@ -258,6 +266,7 @@ def test_lyrics_job_picks_lyrics_with_the_aligner_and_skips_whisper(libdir, monk
     lyr = song.load_lyrics()
     assert lyr.source == "lyrics.ovh" and lyr.match >= alignment.AUDIO_MATCH_MIN
     assert [round(w.start, 1) for w in lyr.words] == [2.0, 2.7, 9.0, 10.0, 14.0, 14.8]
+    assert heard == [1]
     q.shutdown()
     library.close()
 

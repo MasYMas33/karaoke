@@ -27,7 +27,7 @@ import numpy as np  # noqa: E402
 
 REPORT = HERE / "probar-texto.txt"
 EMIS = mu.WORK / "emisiones"
-# (etiqueta, TEXT_GUIDE, ajustes del módulo alignment)
+# (etiqueta, guía, ajustes)
 # 04-12: «reparto» y «anclas» no mejoraron (81,5 % → 77-81 %). Se prueba lo que ya hace la app
 # cuando pasa Whisper: hora aproximada de cada línea según lo que oye (lyrics_verify.place_lines)
 # y luego el alineado guiado, como con un LRC.

@@ -234,6 +234,11 @@ Un solo menú a la izquierda con cuatro sitios, y cada cosa en un único lugar:
 - **Demucs** (coros, batería, bajo y otros) trabaja en media precisión: 1,26 veces más rápido y 1-2 GB menos de memoria de la GPU, con el mismo resultado.
 - En una canción de 4 minutos, separar pasa de unos 2,5 min a menos de 1 min. Herramientas para repetir las medidas: `herramientas/medir_roformer.py`, `medir_demucs.py` y `medir_letra.py --rapida 2`.
 
+### Letra sin tiempos más precisa (0.20.4)
+- **Whisper por frases**: escucha cada trozo de voz (menos de 28 s) por separado. Antes juntaba la canción en frases de hasta 3 minutos y sus tiempos se desviaban hasta 75 s; ahora quedan a menos de 1 s. Afecta a todo lo que usa Whisper: comprobar la letra, corregir un LRC desplazado y transcribir.
+- **Letra sin tiempos por línea** (pegada o encontrada sin LRC): aunque ya encaje con la voz, Whisper dice más o menos dónde va cada línea para que un estribillo o un «ooh» no salte a otra repetición. Las líneas que Whisper no reconoce bien van libres entre sus vecinas, y si Whisper entiende menos del 30 % de la letra no se usa. Tarda unos segundos más.
+- Medido el 04-12 con 16 canciones UltraStar (`herramientas/probar_texto.py`): palabras a menos de 0,3 s 81,5 % → 82,9 %, palabras a más de 2 s 15,0 % → 13,2 %, error medio 2,6 s → 2,0 s (Villancico 76 → 96 %, Let It Be 86 → 94 %, Bohemian Rhapsody 41 → 51 %). Otras 4 canciones de examen siguen al 98,8 %.
+
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
 
