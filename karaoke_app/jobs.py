@@ -641,7 +641,7 @@ class JobQueue(QObject):
                     print(f"Letra: {len(cands)} candidata(s); la mejor encaja un {choice.match:.0%} "
                           f"con la voz ({', '.join(f'{m:.0%}' for m in choice.matches)})")
                     if choice.match >= alignment.AUDIO_MATCH_SURE:
-                        if choice.lyrics.has_line_times() or not alignment.TEXT_WHISPER:
+                        if cands[choice.index].has_line_times() or not alignment.TEXT_WHISPER:
                             save(choice.lyrics, choice.match)
                             return
                         # 0.20.4: encaja, pero sin tiempos por línea los estribillos pueden saltar
