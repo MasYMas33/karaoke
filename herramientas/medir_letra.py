@@ -48,12 +48,14 @@ import numpy as np  # noqa: E402
 
 WORK = HERE / "_medir_letra"
 REPORT = HERE / "medicion-letra.txt"
+ALIGN_MODE = "auto"
 JAMENDO_ZIP = "https://codeload.github.com/f90/jamendolyrics/zip/refs/heads/master"
 JAMENDO_MEDIA = "https://media.githubusercontent.com/media/f90/jamendolyrics/master/"
 AUDIO_EXT = {".mp3", ".flac", ".wav", ".ogg", ".m4a"}
 LINES: list[str] = []
 RESULTS: dict = {}
 ONLY_PICK = False  # --solo-elegir: en Jamendo, solo la prueba de elegir la letra
+FAST = 0  # --rapida N: separar con RoFormer overlap N y Demucs en fp16
 
 
 def say(msg: str = "") -> None:
@@ -71,7 +73,8 @@ def separated(audio: Path, mode: str) -> tuple[Path, Path | None]:
     """(voz, coros) de la canción, separándola la primera vez."""
     from karaoke_app import separation
 
-    h = hashlib.blake2b(f"{audio.resolve()}|{audio.stat().st_size}|{mode}".encode(), digest_size=8).hexdigest()
+    extra = f"|rapida{FAST}" if FAST else ''  # sin --rapida, la misma caché que las mediciones de antes
+    h = hashlib.blake2b(f"{audio.resolve()}|{audio.stat().st_size}|{mode}{extra}".encode(), digest_size=8).hexdigest()
     out = WORK / "pistas" / h
     vocals, backing = out / "vocals.flac", out / "backing.flac"
     if not vocals.exists():
@@ -249,7 +252,7 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
         picked += group[: max(1, n // 2)]
     if not picked:
         picked = songs[:n]
-    variants = [] if ONLY_PICK else ["texto", "lrc exacto", "lrc impreciso", "lrc desplazado"]
+    variants = [] if ONLY_PICK else ["texto", "texto + whisper", "lrc exacto", "lrc impreciso", "lrc desplazado"]
     methods = ["0.16", "0.17 sin seguir la voz", "0.17"]
     errs = {(v, m): [] for v in variants for m in methods}
     times = {m: 0.0 for m in methods}
@@ -262,14 +265,24 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
             continue
         vocals, backing = separated(audio_path, mode)
         lang = song["lang"] or "en"
-        emitter = alignment.get_emitter(lang, alignment.pick_device(device))
+        emitter = alignment.get_emitter(lang, alignment.pick_device(device), mode=ALIGN_MODE)
         audio = alignment.load_vocals_16k(vocals)
         duration = len(audio) / alignment.SAMPLE_RATE
         active = alignment.vocal_activity(audio)
         lp, spf = emitter(audio)
+        heard = None
+        if "texto + whisper" in variants:  # 0.20.4: como la app con una letra sin tiempos
+            from karaoke_app import lyrics_verify
+
+            alignment.free_memory()
+            heard = alignment.transcribe_vocals(vocals, lang, device, model="turbo")
         song_rng = random.Random(si)
         for v in variants:
-            base_lyr = lrc_variant(song["lyrics"], v, song_rng)
+            base_lyr = lrc_variant(song["lyrics"], "texto" if v == "texto + whisper" else v, song_rng)
+            if v == "texto + whisper":
+                m_ = lyrics_verify.compare(base_lyr, heard)
+                placed = lyrics_verify.place_lines(base_lyr, heard, m_)
+                say(f"    Whisper reconoce {m_.similarity:.0%} de la letra{'' if placed else ' (no guía)'}")
             for m in methods:
                 lyr = copy.deepcopy(base_lyr)
                 lyr.language = lang
@@ -279,9 +292,18 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
                 elif m == "0.17 sin seguir la voz":
                     alignment.align_lyrics(lyr, lp, spf, emitter.vocab, duration, active)
                 else:
-                    alignment.align_lyrics(lyr, lp, spf, emitter.vocab, duration, active, audio=audio)
+                    st_: dict = {}
+                    alignment.align_lyrics(lyr, lp, spf, emitter.vocab, duration, active, audio=audio, stats=st_)
+                    if v.startswith("texto"):
+                        say(f"    encaje con la voz ({v}): {st_.get('match', 0):.3f}")
                 times[m] += time.perf_counter() - t0
                 errs[(v, m)].append(onset_errors(lyr.words, song["truth"]))
+                if m == "0.17" and v == "texto":
+                    plain = (errs[(v, m)][-1], st_.get("match", 0.0))
+                if m == "0.17" and v == "texto + whisper":  # 0.20.4: la guía solo si encaja mejor
+                    keep = st_.get("match", 0.0) >= plain[1] + alignment.GUIDE_MIN_GAIN
+                    errs.setdefault(("texto + whisper si encaja", m), []).append(
+                        errs[(v, m)][-1] if keep else plain[0])
             say(f"    {v:<15} " + " | ".join(f"{m}: {fmt(summary([errs[(v, m)][-1]]))}" for m in methods))
         # Elegir la letra: la buena frente a la de otras 3 canciones del mismo idioma
         others = [s for s in songs if s is not song and s["lang"] == song["lang"]]
@@ -303,6 +325,9 @@ def run_jamendo(n: int, mode: str, device: str) -> None:
         say(f"    elegir letra: buena {scores[0]:.2f} · otras {', '.join(f'{x:.2f}' for x in scores[1:])}")
         say(f"      crudo: buena {raws[0]} · otras {raws[1:]}")
     say("\nRESUMEN JamendoLyrics (inicio de cada palabra frente a lo medido a mano)")
+    if ("texto + whisper si encaja", "0.17") in errs:
+        say(f"  texto + whisper si encaja (0.17, como la app 0.20.4): "
+            f"{fmt(summary(errs[('texto + whisper si encaja', '0.17')]))}")
     for v in variants:
         say(f"  {v}")
         for m in methods:
@@ -436,10 +461,24 @@ def main() -> None:
     ap.add_argument("--jamendo", type=int, default=0, help="canciones de JamendoLyrics a probar")
     ap.add_argument("--modo", default="", help="modo de separación (por defecto, el de tus ajustes)")
     ap.add_argument("--whisper", default="", help="turbo | large-v3 (por defecto, el de tus ajustes)")
+    ap.add_argument("--rapida", type=int, default=0, metavar="OVERLAP",
+                    help="separar con RoFormer con este overlap (2 o 4) y Demucs fp16 (informe aparte)")
+    ap.add_argument("--alineador", default="auto", choices=("auto", "mms", "idioma"),
+                    help="modelo de alineado en la prueba de Jamendo (como el ajuste align_mode)")
     ap.add_argument("--solo-elegir", action="store_true", help="en Jamendo, solo la prueba de elegir letra")
     args = ap.parse_args()
-    global ONLY_PICK
+    global ONLY_PICK, FAST, REPORT, ALIGN_MODE
     ONLY_PICK = args.solo_elegir
+    ALIGN_MODE = args.alineador
+    if args.rapida:
+        from karaoke_app import separation
+
+        FAST = args.rapida
+        separation.ROFORMER_OVERLAP = args.rapida
+        separation.DEMUCS_AUTOCAST = True
+        REPORT = HERE / f"medicion-letra-overlap{args.rapida}.txt"
+    if ALIGN_MODE != "auto":
+        REPORT = REPORT.with_name(REPORT.stem + f"-{ALIGN_MODE}.txt")
     if not args.carpeta and not args.jamendo:
         ap.error("indica --carpeta y/o --jamendo")
     from karaoke_app import config

@@ -6,3 +6,12 @@ build/
 modelos/
 herramientas/_medir_letra/
 herramientas/medicion-letra.txt
+banco-cdg/
+herramientas/_medir_demucs/
+herramientas/_medir_roformer/
+herramientas/medicion-*.txt
+herramientas/medicion-*.json
+herramientas/correcciones.*
+herramientas/_medir_ultrastar/
+herramientas/probar-texto.*
+banco-examen/

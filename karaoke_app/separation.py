@@ -113,6 +113,12 @@ def _roformer_input(audio_path: Path, work: Path) -> Path:
 # estos modelos (Music-Source-Separation-Training usa autocast al inferir), así que la calidad
 # publicada del modelo es justo esa; en una RTX va bastante más rápido. Ver medir_velocidad.py.
 ROFORMER_AUTOCAST = True
+# Cuántas veces pasa RoFormer cada trozo de audio (None = lo de audio-separator, 8) y cuántos
+# trozos a la vez. 0.20.3: overlap 2, medido el 03-12 en la RTX 5060: RoFormer ~3,6x más rápido y
+# la letra se sincroniza igual o algo mejor (JamendoLyrics 12: <0,3 s 93,5 % frente a 92,6 %).
+# El lote 4 no aceleraba nada.
+ROFORMER_OVERLAP: int | None = 2
+ROFORMER_BATCH: int | None = None
 
 
 def _new_separator(work: Path, autocast: bool):
@@ -128,14 +134,19 @@ def _new_separator(work: Path, autocast: bool):
         use_soundfile=True,
         sample_rate=44100,
     )
-    if autocast and "use_autocast" in inspect.signature(Separator.__init__).parameters:
+    params = inspect.signature(Separator.__init__).parameters
+    if autocast and "use_autocast" in params:
         kwargs["use_autocast"] = True
+    if ROFORMER_OVERLAP and "mdxc_params" in params:
+        mdxc = dict(params["mdxc_params"].default or {})
+        mdxc.update(overlap=ROFORMER_OVERLAP, batch_size=ROFORMER_BATCH or 1)
+        kwargs["mdxc_params"] = mdxc
     return Separator(**kwargs)
 
 
 def _get_separator(model_file: str, autocast: bool, work: Path):
     """El separador de audio-separator con el modelo ya cargado (se guarda para la siguiente)."""
-    key = f"{model_file}|{autocast}"
+    key = f"{model_file}|{autocast}|{ROFORMER_OVERLAP}|{ROFORMER_BATCH}"
     with _model_lock:
         sep = _separator_cache.get(key)
         if sep is None:
@@ -220,6 +231,9 @@ def _run_roformer(audio_path: Path, model_file: str, on_step, check_cancel,
 # de uno en uno (cada trozo se calcula por separado), pero la GPU trabaja mucho menos tiempo
 # parada. Si no cabe en la memoria de vídeo, se baja solo.
 DEMUCS_BATCH = 4
+# Demucs en media precisión en la GPU. Medido el 03-12 (RTX 5060): 1,26x más rápido, 1-2 GB
+# menos y 53-64 dB de diferencia con fp32 (dos pasadas normales difieren 19-26 dB).
+DEMUCS_AUTOCAST = True
 
 _torch_tuned = False
 
@@ -282,8 +296,9 @@ def _apply_one(model, mix, device: str, batch: int, on_chunk, check_cancel, seed
             chunks.append(chunk.padded(valid))
             lengths.append(chunk.length)
         try:
-            with torch.inference_mode():
-                res = model(torch.cat(chunks, 0).to(device))
+            half = DEMUCS_AUTOCAST and device == "cuda"
+            with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16, enabled=half):
+                res = model(torch.cat(chunks, 0).to(device)).float()
         except torch.cuda.OutOfMemoryError:
             if batch == 1:
                 raise

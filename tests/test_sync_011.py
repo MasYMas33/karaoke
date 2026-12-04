@@ -114,7 +114,7 @@ def test_numbers_are_read_as_words_for_alignment():
 
 def test_model_choice_per_language_and_mode():
     mms = alignment.MMS_MODEL
-    assert alignment.align_models_for("en") == [mms, alignment.ALIGN_MODELS["en"]]
+    assert alignment.align_models_for("en") == [alignment.ALIGN_MODELS["en"], mms]  # 0.20.4
     assert alignment.align_models_for("es") == [alignment.ALIGN_MODELS["es"], mms]
     assert alignment.align_models_for("es", "mms")[0] == mms
     assert alignment.align_models_for("en", "idioma")[0] == alignment.ALIGN_MODELS["en"]
@@ -134,7 +134,7 @@ def test_get_emitter_falls_back_when_download_fails(monkeypatch, tmp_path):
 
     def download(repo, label, progress=None, cancel_event=None):
         tried.append(repo)
-        if repo == alignment.MMS_MODEL:
+        if repo == alignment.ALIGN_MODELS["en"]:
             raise RuntimeError("sin internet")
         return tmp_path
 
@@ -142,7 +142,7 @@ def test_get_emitter_falls_back_when_download_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(alignment, "Wav2Vec2Emitter", lambda folder, device: ("emisor", folder))
     alignment.free_memory()
     assert alignment.get_emitter("en", "cpu") == ("emisor", tmp_path)
-    assert tried == [alignment.MMS_MODEL, alignment.ALIGN_MODELS["en"]]
+    assert tried == [alignment.ALIGN_MODELS["en"], alignment.MMS_MODEL]
     alignment.free_memory()
 
 

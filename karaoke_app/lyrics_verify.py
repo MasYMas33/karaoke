@@ -87,19 +87,37 @@ def word_times(transcript: Lyrics) -> list[float]:
     return out
 
 
+FIRM_RATIO = 0.8     # parte de las palabras de la línea que Whisper ha de reconocer para fiarse
+FIRM_MIN_WORDS = 1
+FIRM_UNIQUE = False  # True: las líneas repetidas nunca son fiables (medido: peor)
+GUIDE_MIN_SIMILARITY = 0.3  # si Whisper entiende menos de esto de la letra, sus tiempos no guían
+
+
 def place_lines(candidate: Lyrics, transcript: Lyrics, match: Match, margin: float = 1.5) -> bool:
     """Pone a cada línea de la letra un inicio aproximado según la transcripción.
 
     Devuelve False si no hay suficientes coincidencias para fiarse (se alineará la canción entera).
     """
+    if match.similarity < GUIDE_MIN_SIMILARITY:
+        return False
     times = word_times(transcript)
     starts: list[float | None] = []
+    firm: list[bool] = []
+    seen: dict[str, int] = {}
+    for line in candidate.lines:
+        key = " ".join(tokens(line.text))
+        seen[key] = seen.get(key, 0) + 1
     k = 0
     for line in candidate.lines:
         mapped = [times[match.mapping[k + i]] for i in range(len(line.words))
                   if match.mapping[k + i] is not None]
         k += len(line.words)
         starts.append(min(mapped) if len(mapped) >= max(1, len(line.words) // 3) else None)
+        # 0.20.4: una línea repetida («ooh», el estribillo) Whisper la puede emparejar con otra
+        # repetición; esas y las poco reconocidas solo se guían por sus vecinas fiables
+        firm.append(bool(line.words) and len(mapped) >= FIRM_RATIO * len(line.words)
+                    and len(line.words) >= FIRM_MIN_WORDS
+                    and not (FIRM_UNIQUE and seen[" ".join(tokens(line.text))] > 1))
     known = [s for s in starts if s is not None]
     if len(known) < max(2, len(starts) // 3):
         return False
@@ -112,6 +130,7 @@ def place_lines(candidate: Lyrics, transcript: Lyrics, match: Match, margin: flo
     for i in range(1, len(starts)):
         starts[i] = max(starts[i], starts[i - 1])
     for i, line in enumerate(candidate.lines):
+        line.loose = not firm[i]
         line.start = max(0.0, starts[i] - margin)
         # Fin aproximado: hasta un poco después de que empiece la siguiente línea
         line.end = starts[i + 1] + margin if i + 1 < len(starts) else None

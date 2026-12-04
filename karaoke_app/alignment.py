@@ -66,15 +66,18 @@ LATIN_LANGUAGES = {
     "sv", "no", "nb", "ro", "hr", "sl", "tr", "vi", "id", "ms", "tl", "sw", "lt", "lv", "et", "is",
     "ga", "cy", "sq", "af", "la",
 }
-# auto: MMS para inglés y para los idiomas con letras latinas sin modelo propio; el resto, el suyo
+# auto: el modelo propio de cada idioma; MMS para los de letras latinas sin modelo propio.
+#   0.20.4: también en inglés (antes MMS): medido el 04-12 con 16 UltraStar y 12 JamendoLyrics,
+#   menos palabras a más de 2 s (13,4 → 12,4 %), la mitad de error medio en Jamendo y la letra
+#   correcta puntúa más (mín 0,37 → 0,56) para elegirla. MMS en español era peor en los tres bancos.
 # idioma: siempre el modelo propio del idioma (lo de antes de la 0.11)
 # mms: MMS para todos los idiomas con letras latinas (también español)
 ALIGN_MODES = {
-    "auto": "Automático (MMS para inglés y otros idiomas, el propio para español)",
+    "auto": "Automático (el propio de cada idioma; MMS para los que no tienen)",
     "mms": "MMS para todos los idiomas con letras latinas",
     "idioma": "Modelo propio de cada idioma (como antes de la 0.11)",
 }
-MMS_FIRST = {"en"}
+MMS_FIRST: set[str] = set()
 WHISPER_MODELS = {
     "turbo": "openai/whisper-large-v3-turbo",  # 1,6 GB, rápido
     "large-v3": "openai/whisper-large-v3",     # 3,1 GB, algo más preciso con voz cantada
@@ -737,16 +740,19 @@ class WhisperTranscriber:
         kwargs = {"task": "transcribe"}
         if language:
             kwargs["language"] = language
+        # 0.20.4: Whisper por frases. Con chunk_length_s=30 (transformers 5) los tiempos salían
+        # desplazados decenas de segundos y en frases de hasta 3 min (medido con UltraStar el
+        # 04-12); cada trozo con voz, de menos de 30 s, se transcribe aparte y su hora es exacta.
+        pieces = voice_pieces(audio)
         batch = self.batch_size if self.device == "cuda" else 4
         while True:
+            # Nuevos en cada intento: el pipeline vacía los dict que recibe (si no, el reintento
+            # tras quedarse sin memoria fallaba con «the dict needs to contain a "raw" key»)
+            inputs = [{"raw": audio[int(a * SAMPLE_RATE):int(b * SAMPLE_RATE)], "sampling_rate": SAMPLE_RATE}
+                      for a, b in pieces]
             try:
-                out = self.pipe(
-                    {"raw": audio, "sampling_rate": SAMPLE_RATE},
-                    chunk_length_s=30,
-                    batch_size=batch,
-                    return_timestamps=True,
-                    generate_kwargs=kwargs,
-                )
+                out = self.pipe(inputs if len(inputs) > 1 else inputs[0], batch_size=batch,
+                                return_timestamps=True, generate_kwargs=kwargs)
                 break
             except Exception as exc:  # noqa: BLE001
                 # 0.20.1: sin memoria en la GPU (con el límite de gpu_memory da error en vez de
@@ -759,13 +765,48 @@ class WhisperTranscriber:
                 gpu_memory.release_separation()
                 batch = max(1, batch // 2)
                 print(f"Whisper: sin memoria en la GPU; sigue con {batch} trozo(s) a la vez")
+        outs = out if isinstance(out, list) else [out]
         segs = []
-        for ch in out.get("chunks", []):
-            a, b = ch.get("timestamp") or (None, None)
-            text = (ch.get("text") or "").strip()
-            if text and a is not None:
-                segs.append((float(a), float(b if b is not None else a + 3.0), text))
+        for (p0, p1), res in zip(pieces, outs):
+            for ch in res.get("chunks", []):
+                a, b = ch.get("timestamp") or (None, None)
+                text = (ch.get("text") or "").strip()
+                if text and a is not None:
+                    a = min(p0 + float(a), p1)
+                    b = min(p0 + float(b), p1) if b is not None else min(a + 3.0, p1)
+                    segs.append((a, max(a, b), text))
         return segs
+
+
+PIECE_MAX = 28.0  # s: Whisper escucha 30 s de una vez
+PIECE_GAP = 0.3   # s de silencio para poder cortar
+
+
+def voice_pieces(audio: np.ndarray, hop: float = 0.1) -> list[tuple[float, float]]:
+    """Trozos de menos de PIECE_MAX s, cortados en silencios, que cubren toda la voz."""
+    total = len(audio) / SAMPLE_RATE
+    act = vocal_activity(audio, hop)
+    idx = np.flatnonzero(act)
+    if idx.size == 0:
+        return [(0.0, min(total, PIECE_MAX))] if total > 0 else []
+    # tramos con voz (uniendo silencios cortos)
+    runs: list[list[float]] = []
+    for i in idx:
+        t = i * hop
+        if runs and t - runs[-1][1] <= PIECE_GAP:
+            runs[-1][1] = t + hop
+        else:
+            runs.append([t, t + hop])
+    pieces: list[list[float]] = []
+    for a, b in runs:
+        while b - a > PIECE_MAX:  # canto seguido de más de 28 s: corte a la fuerza
+            pieces.append([a, a + PIECE_MAX])
+            a += PIECE_MAX
+        if pieces and b - pieces[-1][0] <= PIECE_MAX:
+            pieces[-1][1] = b
+        else:
+            pieces.append([a, b])
+    return [(max(0.0, a - 0.2), min(total, b + 0.2)) for a, b in pieces]
 
 
 def get_transcriber(device: str, progress=None, cancel_event=None, model: str = "turbo") -> WhisperTranscriber:
@@ -1116,18 +1157,46 @@ def _line_windows(lines: list[Line], duration: float) -> list[tuple[float, float
 
 
 def _align_guided(units, windows, log_probs, spf, vocab, language, duration, star_penalty,
-                  offset: float = 0.0, stats: dict | None = None) -> float | None:
+                  offset: float = 0.0, stats: dict | None = None, window: float = GUIDE_WINDOW,
+                  margin: float = GUIDE_MARGIN, weight: float = GUIDE_WEIGHT) -> float | None:
     words, bounds, prefer = [], [], []
-    for (line, ws), (s, e) in zip(units, windows):
+    firm = [i for i, (line, _ws) in enumerate(units) if not getattr(line, "loose", False)]
+    for i, ((line, ws), (s, e)) in enumerate(zip(units, windows)):
         s, e = s + offset, e + offset
+        if getattr(line, "loose", False):
+            # 0.20.4: hora dudosa: libre entre las líneas fiables de antes y de después, sin coste
+            prev = max((j for j in firm if j < i), default=None)
+            nxt = min((j for j in firm if j > i), default=None)
+            s = windows[prev][0] + offset if prev is not None else 0.0
+            e = windows[nxt][1] + offset if nxt is not None else duration
+            own_s, own_e = windows[i][0] + offset, windows[i][1] + offset
+            for w in ws:
+                words.append(w)
+                bounds.append((max(0.0, s - window), min(duration, e + window)))
+                prefer.append((s - window, e + window) if LOOSE_MARGIN is None
+                              else (own_s - LOOSE_MARGIN, own_e + LOOSE_MARGIN))
+            continue
         for w in ws:
             words.append(w)
-            bounds.append((max(0.0, s - GUIDE_WINDOW), min(duration, e + GUIDE_WINDOW)))
-            prefer.append((s - GUIDE_MARGIN, e + GUIDE_MARGIN))
+            bounds.append((max(0.0, s - window), min(duration, e + window)))
+            prefer.append((s - margin, e + margin))
     if not words:
         return None
     return _align_words(words, log_probs, 0, log_probs.shape[0], spf, vocab, language, star_penalty,
-                        bounds=bounds, prefer=prefer, prior_weight=GUIDE_WEIGHT, stats=stats)
+                        bounds=bounds, prefer=prefer, prior_weight=weight, stats=stats)
+
+
+LOOSE_MARGIN: float | None = None  # línea suelta: None = libre entre vecinas; s = margen sin coste en su hora
+
+# 0.20.4: una letra sin tiempos por línea se coloca con la ayuda de Whisper aunque ya encaje
+# (jobs.guide_text): alineada de una pasada, un estribillo o un «ooh» puede saltar a otra
+# repetición a 12-65 s. Medido con UltraStar el 04-12; repartir por el tiempo con voz o fijar
+# anclas sin Whisper no mejoraba.
+TEXT_WHISPER = True
+# 04-12, 32 canciones (UltraStar + JamendoLyrics): cuando la guía de Whisper estropea la letra, la
+# letra encaja peor con la voz (Quiero y Puedo 0,911 → 0,844); cuando arregla un salto, encaja
+# mejor (Villancico 0,695 → 0,800). La guía solo se acepta si el encaje sube al menos esto.
+GUIDE_MIN_GAIN = 0.005
 
 
 def _guided_offset(units, windows) -> float:
@@ -1218,7 +1287,9 @@ def align_lyrics(lyrics: Lyrics, log_probs: np.ndarray, sec_per_frame: float, vo
                               stats=main_stats)
         if score is not None:
             done = True
-            offset = _guided_offset(units, windows)
+            # Con la guía de Whisper cada línea empieza 1,5 s antes de lo oído (place_lines): eso no es
+            # un LRC desplazado (04-12: se «corregía» +1,7-2,7 s en 10 de 16 canciones, sin ganar nada)
+            offset = 0.0 if getattr(lyrics, "whisper_guided", False) else _guided_offset(units, windows)
             if offset:
                 first = _snapshot(lead)
                 again_stats: dict = {}
@@ -1531,6 +1602,7 @@ class Choice:
     match: float
     matches: list[float]
     fits: list[dict] = field(default_factory=list)  # medidas crudas de cada candidata
+    final_match: float = 0.0  # encaje de la elegida ya colocada (con coros aparte), como synchronize
 
 
 def _candidate_key(lyr: Lyrics) -> tuple:
@@ -1610,4 +1682,4 @@ def choose_and_sync(candidates: list[Lyrics], vocals_path: Path, language: str =
                  backing_log_probs=backing_lp, audio=audio, stats=st)
     chosen.match = matches[best]
     report(1.0, "Letra sincronizada")
-    return Choice(best, chosen, matches[best], matches, fits)
+    return Choice(best, chosen, matches[best], matches, fits, st.get("match", matches[best]))

@@ -105,7 +105,7 @@ Un solo menú a la izquierda con cuatro sitios, y cada cosa en un único lugar:
 ### Sincronización más fiable (0.11)
 - **Comodín para lo que no está en la letra**: los «uh, yeah», los coros repetidos que no se escribieron y las improvisaciones ya no estiran las palabras de al lado; la IA los deja aparte.
 - **Líneas que se buscan otra vez**: si una línea de un LRC sale con poca confianza, se busca en una ventana más ancha (2,5 s a cada lado) y se queda la mejor. Y si todas las líneas de un LRC de internet llegan desplazadas lo mismo (otra edición de la canción, intro más larga…), la app lo nota comparando con lo que oye Whisper y las mueve antes de sincronizar.
-- **Modelo MMS de Meta** para colocar las palabras en inglés y en los idiomas con letras latinas que no tienen modelo propio (antes se repartían a ojo). Se descarga la primera vez (1,2 GB). En **Ajustes > Letra > Colocar las palabras con** puedes usarlo también para español, o volver al modelo propio de cada idioma. Si no se puede descargar, se usa el de antes.
+- **Modelo MMS de Meta** para colocar las palabras en los idiomas con letras latinas que no tienen modelo propio (antes se repartían a ojo; hasta la 0.20.3 también en inglés). Se descarga la primera vez (1,2 GB). En **Ajustes > Letra > Colocar las palabras con** puedes usarlo también para español, o volver al modelo propio de cada idioma. Si no se puede descargar, se usa el de antes.
 - **Los números se leen en palabras** al sincronizar («24» se busca como «veinticuatro»); en pantalla sigue saliendo «24».
 - **Corregir tiempos** avisa de **qué líneas revisar** (en naranja, con el motivo al pasar el ratón: confianza baja, palabras sin encontrar, que duran demasiado, aplastadas o puestas en un silencio). **R** salta a la siguiente y **A** (**Colocar con IA**) vuelve a colocar las palabras de las líneas elegidas cerca de donde están; lo normal es marcar con **K** dónde empieza la línea y pulsar **A**.
 
@@ -228,6 +228,18 @@ Un solo menú a la izquierda con cuatro sitios, y cada cosa en un único lugar:
 ### Reintento sin memoria que funciona también al separar (0.20.2)
 - Si Demucs se queda sin memoria en la GPU, ahora sí se sueltan los modelos y se repite la separación (antes la canción quedaba con error).
 - Tras un fallo de memoria, la siguiente canción vuelve a usar el tamaño de lote normal en Whisper y en el alineado (antes se quedaba lento toda la sesión).
+
+### Separar más rápido (0.20.3)
+- **RoFormer** (la voz) pasa cada trozo de audio 2 veces en vez de 8: unas **3,6 veces más rápido**. Medido el 03-12 en la RTX 5060 con 12 canciones de JamendoLyrics: la letra se sincroniza igual o algo mejor (93,5 % de palabras a menos de 0,3 s, antes 92,6 %), y a oído la voz suena igual o mejor.
+- **Demucs** (coros, batería, bajo y otros) trabaja en media precisión: 1,26 veces más rápido y 1-2 GB menos de memoria de la GPU, con el mismo resultado.
+- En una canción de 4 minutos, separar pasa de unos 2,5 min a menos de 1 min. Herramientas para repetir las medidas: `herramientas/medir_roformer.py`, `medir_demucs.py` y `medir_letra.py --rapida 2`.
+
+### Letra sin tiempos más precisa (0.20.4)
+- **Whisper por frases**: escucha cada trozo de voz (menos de 28 s) por separado. Antes juntaba la canción en frases de hasta 3 minutos y sus tiempos se desviaban hasta 75 s; ahora quedan a menos de 1 s. Afecta a todo lo que usa Whisper: comprobar la letra, corregir un LRC desplazado y transcribir.
+- **Letra sin tiempos por línea** (pegada o encontrada sin LRC): aunque ya encaje con la voz, Whisper dice más o menos dónde va cada línea para que un estribillo o un «ooh» no salte a otra repetición. Las líneas que Whisper no reconoce bien van libres entre sus vecinas, y si Whisper entiende menos del 30 % de la letra no se usa. Tarda unos segundos más.
+- La guía de Whisper solo se queda si la letra encaja mejor con la voz; si no, se queda la colocada sin guía.
+- **Inglés con su propio modelo de alineado** (antes MMS): menos palabras muy lejos de su sitio y la letra correcta destaca más al elegir entre varias. MMS sigue para los idiomas con letras latinas sin modelo propio, y en Ajustes se puede elegir.
+- Medido el 04-12 (`herramientas/probar_texto.py` y `medir_letra.py`): con 16 canciones UltraStar, palabras a menos de 0,3 s 81,5 % → 83,2 % y a más de 2 s 15,0 % → 12,4 % (Villancico 76 → 96 %, Let It Be 86 → 98 %, Sweet Child 63 → 81 %). JamendoLyrics, solo texto: 93,1 % → 92,9 % con la mitad de error medio (0,70 → 0,38 s); con LRC 93,5 % → 93,8 %. Otras 4 canciones de examen siguen al 98,8 %.
 
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
