@@ -44,18 +44,20 @@ EMIS = mu.WORK / "emisiones"
 # Ahora: el comodín (STAR_PENALTY), lo que cuesta que la voz suene a algo que no está en la letra.
 # Se fijó en la 0.11 con LRC; sin tiempos quizá deja que una línea se vaya a otra repetición.
 # «STAR»: comodín; «BEST»: el comodín que más encaje con la voz en cada canción (variantes con STAR).
+# 04-12 15:00: el comodín no ayuda (0,5: 82,8 %; 2: 82,7 %; 3: 81,9 %; el de más encaje: 82,2 %).
+# Pero con la guía de Whisper, align_lyrics «corrige» un desfase de +1,7 a +2,7 s en 11 canciones:
+# place_lines pone cada línea 1,5 s antes de lo que oye Whisper y _guided_offset lo toma por un LRC
+# desplazado. «NOOFFSET»: sin esa corrección.
 VARIANTS = (
     ("actual", None, {}),
-    ("comodín 0,5", None, {"STAR": 0.5}),
-    ("comodín 2", None, {"STAR": 2.0}),
-    ("comodín 3", None, {"STAR": 3.0}),
-    ("comodín según encaje", None, {"BEST": True}),
     ("whisper si encaja mejor", "whisper", {"GAIN": True}),  # como la app 0.20.4
-    ("comodín 2 + whisper si encaja", "whisper", {"GAIN": True, "STAR": 2.0}),
+    ("whisper si encaja, sin desfase", "whisper", {"GAIN": True, "NOOFFSET": True}),
+    ("sin desfase, margen 0,6", "whisper", {"GAIN": True, "NOOFFSET": True, "margin": 0.6}),
 )
 LINES: list[str] = []
 RESULTS: dict = {"canciones": []}
 FIRM_DEFAULTS: dict = {}
+GUIDED_OFFSET = None
 
 
 def say(msg: str = "") -> None:
@@ -103,6 +105,9 @@ def main() -> None:
     separation.ROFORMER_OVERLAP = 2
     separation.DEMUCS_AUTOCAST = True
     from karaoke_app import lyrics_verify
+
+    global GUIDED_OFFSET
+    GUIDED_OFFSET = alignment._guided_offset
 
     global FIRM_DEFAULTS
     FIRM_DEFAULTS = {k: getattr(lyrics_verify, k) for k in ("FIRM_RATIO", "FIRM_MIN_WORDS", "FIRM_UNIQUE", "GUIDE_MIN_SIMILARITY")}
@@ -163,6 +168,7 @@ def main() -> None:
                     if not lyrics_verify.place_lines(lyr, tr, m, margin=kw.get("margin", 1.5)):
                         say(f"  {tag}: Whisper no coincide lo bastante; sin guía")
                 st_: dict = {}
+                alignment._guided_offset = (lambda *_a: 0.0) if kw.get("NOOFFSET") else GUIDED_OFFSET
                 star = kw.get("STAR", alignment.STAR_PENALTY)
                 if kw.get("BEST"):
                     lyr, m_ = max(plains.values(), key=lambda x: x[1])
