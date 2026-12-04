@@ -12,7 +12,6 @@ Informe en herramientas\\probar-texto.txt (y .json).
 from __future__ import annotations
 
 import argparse
-import copy
 import hashlib
 import json
 import pickle
@@ -61,11 +60,12 @@ EMIS = mu.WORK / "emisiones"
 # y no mejora (>2 s 12,4 → 12,3 %): los bloques desplazados sí «suenan» a algo. Muchos están
 # apiñados (la intro de Bohemian: 27 palabras en 4 s mientras el comodín se come 20 s de voz).
 # «RATE»: también se reparten las líneas con más de N palabras por segundo.
+# 04-12 16:10: repartir también las apiñadas (>4 o >6 palabras/s) tampoco cambia nada: la intro de
+# Bohemian empieza con dos líneas «normales» mal puestas que hacen de vecinas fiables. Descartado y
+# quitado de la app (estaba en 94c7b60/66403b7 por si se retoma).
 VARIANTS = (
     ("actual", None, {}),
     ("whisper si encaja mejor", "whisper", {"GAIN": True}),  # como la app 0.20.4
-    ("+ repartir apiñadas >4/s", "whisper", {"GAIN": True, "SPREAD": 0.10, "RATE": 4.0}),
-    ("+ repartir apiñadas >6/s", "whisper", {"GAIN": True, "SPREAD": 0.10, "RATE": 6.0}),
     ("techo: con hora de línea", "lineas", {}),
 )
 LINES: list[str] = []
@@ -195,10 +195,6 @@ def main() -> None:
                 plains[star] = (lyr, st_.get("match", 0.0))
             elif kw.get("GAIN") and st_.get("match", 0.0) < plains[star][1] + alignment.GUIDE_MIN_GAIN:
                 lyr = plains[star][0]
-            if kw.get("SPREAD"):
-                lyr = copy.deepcopy(lyr)
-                n_ = alignment.spread_lost_lines(lyr, active, conf_max=kw["SPREAD"], rate_max=kw.get("RATE"))
-                say(f"  {tag}: {n_} líneas repartidas")
             matches.append(f"{st_.get('match', 0):.3f}")
             secs[tag] += time.perf_counter() - t0
             diffs = [(w.start - r) if w.start is not None else np.nan for w, r in zip(lyr.words, truth)]
@@ -206,7 +202,7 @@ def main() -> None:
             st = mu.stats(diffs)
             row["variantes"][tag] = st
             parts.append(f"{st.get('a_menos_de_0.3s', 0):5.1f}")
-            if kw.get("GAIN") and not kw.get("SPREAD"):  # líneas de la app a más de 2 s: ¿salto de línea o palabras sueltas?
+            if kw.get("GAIN"):  # líneas de la app a más de 2 s: ¿salto de línea o palabras sueltas?
                 k = 0
                 for li, ln in enumerate(us["lines"]):
                     d = diffs[k:k + len(ln)]

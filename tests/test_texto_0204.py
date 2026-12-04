@@ -101,31 +101,3 @@ def test_whisper_retry_after_oom_gets_fresh_audio(monkeypatch):
     t.pipe = pipe
     audio = np.full(alignment.SAMPLE_RATE * 2, 0.3, np.float32)
     assert [x[2] for x in t(audio, "es")] == ["hola"] and calls == [8, 4]
-
-
-def test_lost_lines_are_spread_over_the_voice_between_good_lines():
-    """Líneas que la IA no oyó, apiñadas: se reparten por la voz entre las líneas bien oídas."""
-    lyr = from_text("hola amor\nuno dos\ntres cuatro\nadios ya")
-    w = lyr.words
-    times = [(1.0, 1.4, 0.9), (1.5, 1.9, 0.9),       # bien oída
-             (2.0, 2.1, 0.0), (2.1, 2.2, 0.0),       # perdidas, apiñadas al principio del hueco
-             (2.2, 2.3, 0.02), (2.3, 2.4, 0.0),
-             (20.0, 20.4, 0.9), (20.5, 20.9, 0.9)]   # bien oída
-    for word, (a, b, c) in zip(w, times):
-        word.start, word.end, word.score = a, b, c
-    active = np.zeros(250, dtype=bool)
-    active[100:180] = True  # se canta de 10 a 18 s
-    assert alignment.spread_lost_lines(lyr, active) == 2
-    assert 10.0 <= w[2].start < w[3].start < w[4].start < w[5].start < 18.0
-    assert w[0].start == 1.0 and w[6].start == 20.0
-    # Si ya cubren la voz de su hueco, no se tocan
-    assert alignment.spread_lost_lines(lyr, active) == 0
-
-
-def test_squeezed_lines_count_as_lost():
-    lyr = from_text("uno dos tres cuatro")
-    for k, w in enumerate(lyr.words):
-        w.start, w.end, w.score = 5.0 + 0.1 * k, 5.1 + 0.1 * k, 0.9
-    assert alignment._squeezed(lyr.lines[0], 4.0)          # 4 palabras en 0,4 s
-    assert not alignment._squeezed(lyr.lines[0], None)
-    assert not alignment._squeezed(lyr.lines[0], 20.0)
