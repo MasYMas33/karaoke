@@ -160,7 +160,9 @@ def main() -> None:
     for tag, *_x in VARIANTS:
         st = mu.stats(all_d[tag])
         RESULTS["total"][tag] = st
-        say(f"{tag:<20} {mu.fmt(st)} · {secs[tag]:.0f} s")
+        d = np.abs(np.asarray([x for x in all_d[tag] if not np.isnan(x)]))
+        st["mas_de_2s"] = round(float((d > 2).mean()) * 100, 1) if d.size else 0.0
+        say(f"{tag:<24} {mu.fmt(st)} · >2 s {st['mas_de_2s']:.1f} % · {secs[tag]:.0f} s")
     save_report()
     say(f"Informe: {REPORT}")
 
