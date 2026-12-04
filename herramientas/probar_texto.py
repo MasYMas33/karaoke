@@ -6,7 +6,7 @@ Uso (con el Python de la app instalada y el portátil enchufado):
 
 Usa las canciones UltraStar de medir_ultrastar.py (y su caché de voz separada). La IA escucha
 cada voz una sola vez (se guarda en herramientas\\_medir_ultrastar\\emisiones) y después se
-prueban sobre ella las variantes de alignment.TEXT_GUIDE con distintos márgenes y pesos.
+prueban sobre ella las variantes (la de Whisper le añade unos 15 s por canción, que se suman a su tiempo).
 Informe en herramientas\\probar-texto.txt (y .json).
 """
 from __future__ import annotations
@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import pickle
 import sys
 import time
 from pathlib import Path
@@ -27,14 +28,13 @@ import numpy as np  # noqa: E402
 REPORT = HERE / "probar-texto.txt"
 EMIS = mu.WORK / "emisiones"
 # (etiqueta, TEXT_GUIDE, ajustes del módulo alignment)
+# 04-12: «reparto» y «anclas» no mejoraron (81,5 % → 77-81 %). Se prueba lo que ya hace la app
+# cuando pasa Whisper: hora aproximada de cada línea según lo que oye (lyrics_verify.place_lines)
+# y luego el alineado guiado, como con un LRC.
 VARIANTS = (
     ("actual", None, {}),
-    ("reparto 12/45 0,5", "reparto", {}),
-    ("reparto 8/30 0,5", "reparto", {"TEXT_MARGIN": 8.0, "TEXT_WINDOW": 30.0}),
-    ("reparto 20/60 0,3", "reparto", {"TEXT_MARGIN": 20.0, "TEXT_WINDOW": 60.0, "TEXT_WEIGHT": 0.3}),
-    ("anclas", "anclas", {}),
-    ("anclas conf 0,4", "anclas", {"ANCHOR_CONF": 0.4}),
-    ("anclas 4/30", "anclas", {"ANCHOR_MARGIN": 4.0, "ANCHOR_WINDOW": 30.0}),
+    ("whisper", "whisper", {}),
+    ("whisper margen 3", "whisper", {"margin": 3.0}),
 )
 LINES: list[str] = []
 RESULTS: dict = {"canciones": []}
@@ -73,7 +73,8 @@ def main() -> None:
 
     separation.ROFORMER_OVERLAP = 2
     separation.DEMUCS_AUTOCAST = True
-    defaults = {k: getattr(alignment, k) for _t, _g, kw in VARIANTS for k in kw}
+    from karaoke_app import lyrics_verify
+
     songs = mu.songs_in(args.carpeta)[: args.max or None]
     say(f"Letra sin tiempos · {time.strftime('%Y-%m-%d %H:%M')} · {len(songs)} canciones · "
         f"{len(VARIANTS)} variantes (% de palabras a menos de 0,3 s del UltraStar)")
@@ -99,15 +100,31 @@ def main() -> None:
             say(f"[{i}/{len(songs)}] {txt.name}: falla al preparar ({exc})")
             continue
         truth = [a for ln in us["lines"] for a, _b, _w in ln]
+        heard = None
+        cache = EMIS / f"{hashlib.blake2b(str(vocals.resolve()).encode(), digest_size=8).hexdigest()}-whisper.pkl"
+        try:
+            if cache.exists():
+                heard = pickle.loads(cache.read_bytes())
+            else:
+                t0 = time.perf_counter()
+                alignment.free_memory()  # Whisper y el alineador no caben juntos en 8 GB
+                heard = alignment.transcribe_vocals(vocals, lang, model="turbo")
+                say(f"  Whisper: {time.perf_counter() - t0:.0f} s")
+                cache.write_bytes(pickle.dumps(heard))
+        except Exception as exc:  # noqa: BLE001
+            say(f"  Whisper falla ({exc})")
         row = {"cancion": name, "variantes": {}}
         parts = []
         for tag, guide, kw in VARIANTS:
-            alignment.TEXT_GUIDE = guide
-            for k, v in defaults.items():
-                setattr(alignment, k, kw.get(k, v))
             lyr = mu.to_lyrics(us["lines"], lang, with_line_times=False)
             t0 = time.perf_counter()
             try:
+                if guide == "whisper":
+                    if heard is None:
+                        continue
+                    m = lyrics_verify.compare(lyr, heard)
+                    if not lyrics_verify.place_lines(lyr, heard, m, margin=kw.get("margin", 1.5)):
+                        say(f"  {tag}: Whisper no coincide lo bastante; sin guía")
                 alignment.align_lyrics(lyr, lp, spf, vocab, duration, active, audio=vox)
             except Exception as exc:  # noqa: BLE001
                 say(f"  {tag}: falla ({exc})")
@@ -121,7 +138,6 @@ def main() -> None:
         say(f"[{i:2}/{len(songs)}] {name[:40]:<40} " + " · ".join(parts))
         RESULTS["canciones"].append(row)
         save_report()
-    alignment.TEXT_GUIDE = None
     say("\nColumnas: " + " · ".join(v[0] for v in VARIANTS))
     say("\n== Total ==")
     RESULTS["total"] = {}
