@@ -5,14 +5,17 @@ Corta cada canción en trozos de hasta 12 s según los tiempos del UltraStar, pa
 CTC solo usa el texto de cada trozo. Los bancos de prueba y de examen no entran aquí.
 shortcut: sin búsqueda de hiperparámetros; 3 épocas fijas.
 """
-import json, random, re, subprocess, sys, time
+import json, os, random, re, subprocess, sys, time
 from pathlib import Path
+
+if os.environ.get("KARAOKE_MOTOR"):  # el Python embebido de la app ignora PYTHONPATH
+    sys.path.insert(0, os.environ["KARAOKE_MOTOR"])
 
 import numpy as np
 import torch
 from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor
 
-BASE = "facebook/wav2vec2-base-960h"
+BASE = os.environ.get("KARAOKE_BASE", "facebook/wav2vec2-base-960h")  # modelo local de la app si existe
 LR, ACCUM, EPOCHS, SAVE_EVERY, MAX_SEG, PAD = 3e-5, 8, 3, 100, 12.0, 0.25
 
 
