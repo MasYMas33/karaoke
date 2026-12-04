@@ -12,6 +12,7 @@ Informe en herramientas\\probar-texto.txt (y .json).
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import pickle
@@ -53,9 +54,14 @@ EMIS = mu.WORK / "emisiones"
 # 04-12 15:10: ¿cuánto falta por colocar mal las líneas y cuánto por el oído de la IA? «techo»: la
 # app recibe la hora real de cada línea (UltraStar). Lo que falla con ella es del oído (entrenar).
 # Las líneas a más de 2 s de su sitio (como la app) se listan en probar-texto-lineas.txt.
+# 04-12 15:20: techo 85,4 % y >2 s 4,7 % (app 83,2 % / 12,4 %). Los errores >2 s son bloques de
+# líneas con confianza ~0 desplazados 3-40 s. «SPREAD»: repartirlos por la voz entre sus vecinas
+# bien oídas (alignment.spread_lost_lines, umbral de confianza de línea).
 VARIANTS = (
     ("actual", None, {}),
     ("whisper si encaja mejor", "whisper", {"GAIN": True}),  # como la app 0.20.4
+    ("+ repartir perdidas 0,10", "whisper", {"GAIN": True, "SPREAD": 0.10}),
+    ("+ repartir perdidas 0,20", "whisper", {"GAIN": True, "SPREAD": 0.20}),
     ("techo: con hora de línea", "lineas", {}),
 )
 LINES: list[str] = []
@@ -185,6 +191,10 @@ def main() -> None:
                 plains[star] = (lyr, st_.get("match", 0.0))
             elif kw.get("GAIN") and st_.get("match", 0.0) < plains[star][1] + alignment.GUIDE_MIN_GAIN:
                 lyr = plains[star][0]
+            if kw.get("SPREAD"):
+                lyr = copy.deepcopy(lyr)
+                n_ = alignment.spread_lost_lines(lyr, active, conf_max=kw["SPREAD"])
+                say(f"  {tag}: {n_} líneas repartidas")
             matches.append(f"{st_.get('match', 0):.3f}")
             secs[tag] += time.perf_counter() - t0
             diffs = [(w.start - r) if w.start is not None else np.nan for w, r in zip(lyr.words, truth)]
@@ -192,7 +202,7 @@ def main() -> None:
             st = mu.stats(diffs)
             row["variantes"][tag] = st
             parts.append(f"{st.get('a_menos_de_0.3s', 0):5.1f}")
-            if kw.get("GAIN"):  # líneas de la app a más de 2 s: ¿salto de línea o palabras sueltas?
+            if kw.get("GAIN") and not kw.get("SPREAD"):  # líneas de la app a más de 2 s: ¿salto de línea o palabras sueltas?
                 k = 0
                 for li, ln in enumerate(us["lines"]):
                     d = diffs[k:k + len(ln)]

@@ -1460,6 +1460,56 @@ def review_lines(lyrics: Lyrics, active: np.ndarray | None = None, hop: float = 
     return out
 
 
+LOST_LINE = 0.10    # confianza media de línea por debajo de la cual la IA no oyó la línea
+LOST_COVER = 0.6    # si las líneas perdidas ya cubren esta parte de la voz de su hueco, se dejan
+
+
+def spread_lost_lines(lyrics: Lyrics, active: np.ndarray, hop: float = 0.1,
+                      conf_max: float = LOST_LINE) -> int:
+    """Reparte por la voz los bloques de líneas que la IA no oyó, entre las líneas bien oídas.
+
+    04-12, 16 UltraStar: casi todos los errores de más de 2 s son bloques de líneas con confianza
+    0-0,05 (ópera, coros, voz procesada) apiñados lejos de su sitio mientras el comodín se come la
+    voz de verdad. Repartirlos por el tiempo con voz entre sus vecinas fiables los acerca.
+    Devuelve cuántas líneas se movieron.
+    """
+    lines = [l for l in lyrics.lines if l.words]
+    if not lines or active is None or not active.size:
+        return 0
+    good = [(c := line_confidence(l)) is not None and c >= conf_max for l in lines]
+    moved, i, n = 0, 0, len(lines)
+    while i < n:
+        if good[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and not good[j]:
+            j += 1
+        run = [w for l in lines[i:j] for w in l.words]
+        left = lines[i - 1].words[-1].end if i > 0 else 0.0
+        right = lines[j].words[0].start if j < n else active.size * hop
+        a, b = int(np.ceil((left or 0.0) / hop)), int((right or 0.0) / hop)
+        voiced = np.flatnonzero(active[max(0, a):max(0, b)]) + max(0, a)
+        if voiced.size:
+            covered = np.zeros(active.size, dtype=bool)
+            for w in run:
+                if w.start is not None:
+                    covered[int(w.start / hop):int(np.ceil((w.end or w.start) / hop))] = True
+            if covered[voiced].mean() < LOST_COVER:
+                weights = np.array([len(w.text) + 1.0 for w in run])
+                edges = np.concatenate([[0.0], np.cumsum(weights)]) / weights.sum()
+                t = voiced * hop  # inicio de cada tramo con voz, en orden
+                pos = np.minimum((edges * voiced.size).astype(int), voiced.size - 1)
+                for k, w in enumerate(run):
+                    w.start = float(t[pos[k]])
+                    w.end = max(w.start + 0.08, float(t[min(pos[k + 1], voiced.size - 1)]))
+                for l in lines[i:j]:
+                    l.update_bounds()
+                moved += j - i
+        i = j
+    return moved
+
+
 def even_spread(lyrics: Lyrics, duration: float, active: np.ndarray | None = None) -> Lyrics:
     """Último recurso (idioma sin modelo): reparte las palabras en el tiempo con voz."""
     for seg in make_segments(lyrics, duration, active):
