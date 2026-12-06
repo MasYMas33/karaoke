@@ -67,12 +67,77 @@ def fmt_size(n: int) -> str:
     return f"{n / 1e9:.2f}".replace(".", ",") + " GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
 
 
+# 0.20.5: modelos propios (no están en Hugging Face): un .zip en una versión de GitHub, con su
+# tamaño y huella SHA-256 para no dar por bueno un archivo cortado o cambiado.
+GITHUB_MODELS = {
+    "MasYMas33/karaoke-aligner-en": {
+        "url": "https://github.com/MasYMas33/karaoke/releases/download/modelos-1/alineador-en-exp4b.zip",
+        "size": 174931297,
+        "sha256": "0727a1986de7729144d9e6277148a219b671a6ea1fbfd65c931cda94288ceed3",
+    },
+}
+
+
+def _download_github(repo_id: str, label: str, progress: ProgressFn | None,
+                     cancel_event: threading.Event | None, opener=None) -> Path:
+    import hashlib
+    import zipfile
+
+    info = GITHUB_MODELS[repo_id]
+    dest = local_path(repo_id)
+    open_ = opener or _open
+    tmp = dest.with_name(dest.name + ".zip.part")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if progress:
+        progress(0.0, f"Preparando la descarga de {label}…")
+    sha = hashlib.sha256()
+    done = 0
+    total = info["size"]
+    try:
+        with open_(info["url"]) as resp, open(tmp, "wb") as out:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelled()
+                chunk = resp.read(1 << 20)
+                if not chunk:
+                    break
+                out.write(chunk)
+                sha.update(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(min(1.0, done / total), f"Descargando {label}: {fmt_size(done)} de {fmt_size(total)}")
+    except DownloadCancelled:
+        tmp.unlink(missing_ok=True)
+        raise
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"No se pudo descargar {label}. Revisa tu conexión a internet.") from exc
+    if done != total or sha.hexdigest() != info["sha256"]:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"La descarga de {label} llegó incompleta o cambiada. Vuelve a intentarlo.")
+    names = []
+    try:
+        with zipfile.ZipFile(tmp) as z:
+            dest.mkdir(parents=True, exist_ok=True)
+            for n in z.namelist():
+                if "/" in n or "\\" in n or n.startswith("."):  # solo archivos sueltos, sin rutas
+                    continue
+                (dest / n).write_bytes(z.read(n))
+                names.append(n)
+    finally:
+        tmp.unlink(missing_ok=True)
+    (dest / ".completo").write_text(json.dumps(names), encoding="utf-8")
+    return dest
+
+
 def download(repo_id: str, label: str, progress: ProgressFn | None = None,
              cancel_event: threading.Event | None = None, opener=None) -> Path:
     """Descarga el modelo si falta y devuelve su carpeta local."""
     dest = local_path(repo_id)
     if is_downloaded(repo_id):
         return dest
+    if repo_id in GITHUB_MODELS:
+        return _download_github(repo_id, label, progress, cancel_event, opener)
     open_ = opener or _open
     if progress:
         progress(0.0, f"Preparando la descarga de {label}…")

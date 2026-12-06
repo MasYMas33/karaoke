@@ -114,7 +114,9 @@ def test_numbers_are_read_as_words_for_alignment():
 
 def test_model_choice_per_language_and_mode():
     mms = alignment.MMS_MODEL
-    assert alignment.align_models_for("en") == [alignment.ALIGN_MODELS["en"], mms]  # 0.20.4
+    # 0.20.5: inglés con el modelo afinado, el base de reserva y luego MMS
+    assert alignment.align_models_for("en") == [alignment.FINETUNED_MODELS["en"], alignment.ALIGN_MODELS["en"], mms]
+    assert alignment.FINETUNED_MODELS["en"] not in alignment.align_models_for("es")
     assert alignment.align_models_for("es") == [alignment.ALIGN_MODELS["es"], mms]
     assert alignment.align_models_for("es", "mms")[0] == mms
     assert alignment.align_models_for("en", "idioma")[0] == alignment.ALIGN_MODELS["en"]
@@ -134,7 +136,7 @@ def test_get_emitter_falls_back_when_download_fails(monkeypatch, tmp_path):
 
     def download(repo, label, progress=None, cancel_event=None):
         tried.append(repo)
-        if repo == alignment.ALIGN_MODELS["en"]:
+        if repo in (alignment.ALIGN_MODELS["en"], alignment.FINETUNED_MODELS["en"]):
             raise RuntimeError("sin internet")
         return tmp_path
 
@@ -142,7 +144,7 @@ def test_get_emitter_falls_back_when_download_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(alignment, "Wav2Vec2Emitter", lambda folder, device: ("emisor", folder))
     alignment.free_memory()
     assert alignment.get_emitter("en", "cpu") == ("emisor", tmp_path)
-    assert tried == [alignment.ALIGN_MODELS["en"], alignment.MMS_MODEL]
+    assert tried == [alignment.FINETUNED_MODELS["en"], alignment.ALIGN_MODELS["en"], alignment.MMS_MODEL]
     alignment.free_memory()
 
 
@@ -276,3 +278,35 @@ def test_timing_editor_review_next_and_realign(libdir, monkeypatch, tmp_path):
     dlg.changed = False
     dlg.reject()
     library.close()
+
+
+def test_github_model_download_checks_size_and_hash(monkeypatch, tmp_path):
+    import hashlib
+    import io
+    import zipfile
+
+    from karaoke_app import model_store
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("vocab.json", "{}")
+        z.writestr("../mala.txt", "x")
+    data = buf.getvalue()
+    repo = "org/propio"
+    monkeypatch.setenv("KARAOKE_MODELS", str(tmp_path))
+    monkeypatch.setitem(model_store.GITHUB_MODELS, repo,
+                        {"url": "u", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    with pytest.raises(RuntimeError):
+        model_store.download(repo, "x", opener=lambda url: Resp(data[:-1] + b"z"))
+    assert not model_store.is_downloaded(repo)
+    folder = model_store.download(repo, "x", opener=lambda url: Resp(data))
+    assert (folder / "vocab.json").exists() and not (tmp_path / "mala.txt").exists()
+    assert model_store.is_downloaded(repo)

@@ -78,6 +78,13 @@ ALIGN_MODES = {
     "idioma": "Modelo propio de cada idioma (como antes de la 0.11)",
 }
 MMS_FIRST: set[str] = set()
+# 0.20.5: modelos propios, afinados con voz cantada separada (se bajan de GitHub la primera vez,
+# ver model_store.GITHUB_MODELS). Solo se usan en modo "auto"; si no se pueden bajar, sigue el
+# modelo base del idioma y luego MMS. Inglés: wav2vec2-base-960h afinado con canciones de UltraStar;
+# en los 15 de examen, 93,0 % de palabras a menos de 0,3 s del inicio (el modelo base: 89,4 %).
+FINETUNED_MODELS = {
+    "en": "MasYMas33/karaoke-aligner-en",
+}
 WHISPER_MODELS = {
     "turbo": "openai/whisper-large-v3-turbo",  # 1,6 GB, rápido
     "large-v3": "openai/whisper-large-v3",     # 3,1 GB, algo más preciso con voz cantada
@@ -569,6 +576,8 @@ def align_models_for(language: str, mode: str = "auto") -> list[str]:
         order = [MMS_MODEL if latin else None, own]
     else:
         order = [own, MMS_MODEL if latin else None]
+        if language in FINETUNED_MODELS:
+            order.insert(0, FINETUNED_MODELS[language])
     out = []
     for repo in order:
         if repo and repo not in out:
@@ -702,7 +711,9 @@ def get_emitter(language: str, device: str, progress=None, cancel_event=None,
         raise RuntimeError(f"No hay modelo de alineado para el idioma «{language}»")
     last_exc: Exception | None = None
     for repo in models:
-        name = "modelo de alineado MMS" if repo == MMS_MODEL else f"modelo de alineado ({language})"
+        name = ("modelo de alineado MMS" if repo == MMS_MODEL
+                else f"modelo de alineado afinado ({language})" if repo in FINETUNED_MODELS.values()
+                else f"modelo de alineado ({language})")
         try:
             folder = model_store.download(repo, name, progress, cancel_event)
             return _get_cached(f"align:{repo}:{device}", lambda: Wav2Vec2Emitter(folder, device))
