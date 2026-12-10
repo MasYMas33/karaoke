@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 import threading
@@ -170,14 +171,22 @@ class Settings:
         with _save_lock:
             SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
             tmp = SETTINGS_PATH.with_name(SETTINGS_PATH.name + ".tmp")
-            tmp.write_text(text, encoding="utf-8")
             if SETTINGS_PATH.exists():
                 try:
                     bak = SETTINGS_PATH.with_name(SETTINGS_PATH.name + ".bak")
                     bak.write_bytes(SETTINGS_PATH.read_bytes())
                 except OSError:
                     pass
-            _replace(tmp, SETTINGS_PATH)
+            # 0.20.6 (Sentry KARAOKE-IA-2): OneDrive o el antivirus pueden llevarse el .tmp entre
+            # escribirlo y renombrarlo; se vuelve a escribir y, si sigue fallando, no se cierra la app.
+            for i in range(3):
+                try:
+                    tmp.write_text(text, encoding="utf-8")
+                    _replace(tmp, SETTINGS_PATH)
+                    return
+                except FileNotFoundError:
+                    time.sleep(0.05 * (i + 1))
+            logging.getLogger(__name__).warning("No se pudieron guardar los ajustes: %s desaparece al renombrarlo", tmp.name)
 
 
 _save_lock = threading.Lock()
