@@ -75,6 +75,11 @@ GITHUB_MODELS = {
         "size": 174931297,
         "sha256": "0727a1986de7729144d9e6277148a219b671a6ea1fbfd65c931cda94288ceed3",
     },
+    "MasYMas33/karaoke-aligner-es": {
+        "url": "https://github.com/MasYMas33/karaoke/releases/download/modelos-1/alineador-es-es1.zip",
+        "size": 631018836,
+        "sha256": "2807fcf6a2d228b09a5e8e97ecc160b9571cda2169a8e64b423be0866de49bec",
+    },
 }
 
 

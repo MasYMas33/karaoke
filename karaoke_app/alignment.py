@@ -82,8 +82,11 @@ MMS_FIRST: set[str] = set()
 # ver model_store.GITHUB_MODELS). Solo se usan en modo "auto"; si no se pueden bajar, sigue el
 # modelo base del idioma y luego MMS. Inglés: wav2vec2-base-960h afinado con canciones de UltraStar;
 # en los 15 de examen, 93,0 % de palabras a menos de 0,3 s del inicio (el modelo base: 89,4 %).
+# 0.20.7: español, xlsr-53-spanish afinado igual (voz separada, trozos de 8 s); en 14 de examen,
+# 77,1 % a menos de 0,3 s (base: 69,4 %); en 37 de examen ampliado, 86,7 % (base: 82,4 %).
 FINETUNED_MODELS = {
     "en": "MasYMas33/karaoke-aligner-en",
+    "es": "MasYMas33/karaoke-aligner-es",
 }
 WHISPER_MODELS = {
     "turbo": "openai/whisper-large-v3-turbo",  # 1,6 GB, rápido
