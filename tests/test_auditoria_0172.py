@@ -133,3 +133,26 @@ def test_queue_is_busy_and_cancel_use_the_lock(libdir):
             q._current = None
         q.shutdown()
         lib.close()
+
+
+def test_settings_save_survives_tmp_vanishing(libdir, monkeypatch):
+    """0.20.6 (Sentry KARAOKE-IA-2): si OneDrive/antivirus se lleva ajustes.json.tmp, se reintenta."""
+    from karaoke_app import config
+
+    real = config._replace
+    calls = {"n": 0}
+
+    def flaky(src, dst, tries=5):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            src.unlink()  # el .tmp desaparece antes de renombrarlo
+            raise FileNotFoundError(2, "no existe", str(src))
+        return real(src, dst, tries)
+
+    monkeypatch.setattr(config, "_replace", flaky)
+    s = config.Settings()
+    s.save()
+    assert calls["n"] == 2 and config.SETTINGS_PATH.exists()
+
+    monkeypatch.setattr(config, "_replace", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
+    s.save()  # si nunca se puede, no rompe la app
