@@ -117,7 +117,10 @@ def test_model_choice_per_language_and_mode():
     # 0.20.5: inglés con el modelo afinado, el base de reserva y luego MMS
     assert alignment.align_models_for("en") == [alignment.FINETUNED_MODELS["en"], alignment.ALIGN_MODELS["en"], mms]
     assert alignment.FINETUNED_MODELS["en"] not in alignment.align_models_for("es")
-    assert alignment.align_models_for("es") == [alignment.ALIGN_MODELS["es"], mms]
+    # 0.20.7: español también con su modelo afinado delante (se baja de GitHub)
+    assert alignment.align_models_for("es") == [alignment.FINETUNED_MODELS["es"], alignment.ALIGN_MODELS["es"], mms]
+    from karaoke_app import model_store
+    assert alignment.FINETUNED_MODELS["es"] in model_store.GITHUB_MODELS
     assert alignment.align_models_for("es", "mms")[0] == mms
     assert alignment.align_models_for("en", "idioma")[0] == alignment.ALIGN_MODELS["en"]
     assert alignment.align_models_for("sv") == [mms]          # antes: reparto a ojo
