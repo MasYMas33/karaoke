@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import ultrastar
 from .lyrics import Line, Lyrics, Word, from_text, parse_lrc
 
 _TEXT_KEYS = ("lyrics", "unsyncedlyrics", "unsynced lyrics", "lyric", "©lyr")
@@ -113,7 +114,10 @@ def sidecar(path: Path) -> Lyrics | None:
         side = path.with_suffix(ext)
         if side.is_file():
             try:
-                lyr = _from_text_or_lrc(_decode(side.read_bytes()), "lrc" if ext.lower() == ".lrc" else "manual")
+                text = _decode(side.read_bytes())
+                if ultrastar.looks_like(text):  # no es letra en texto: lo lee ultrastar.for_audio
+                    continue
+                lyr = _from_text_or_lrc(text, "lrc" if ext.lower() == ".lrc" else "manual")
             except OSError:
                 continue
             if lyr:
@@ -124,6 +128,10 @@ def sidecar(path: Path) -> Lyrics | None:
 def find_local(*paths: Path) -> Lyrics | None:
     """Busca primero un .lrc al lado de cada archivo y luego dentro de sus etiquetas."""
     existing = [Path(p) for p in paths if p and Path(p).is_file()]
+    for p in existing:  # 0.20.8: un UltraStar al lado trae cada palabra ya sincronizada
+        lyr = ultrastar.for_audio(p)
+        if lyr:
+            return lyr
     for p in existing:
         lyr = sidecar(p)
         if lyr:
