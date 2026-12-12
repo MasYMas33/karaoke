@@ -288,8 +288,11 @@ def test_library_split_todo_and_ready(libdir):
     w.show()
     app.processEvents()
     titles = lambda: sorted(w.table.item(r, 0).text() for r in range(w.table.rowCount()))  # noqa: E731
-    assert w.library_view == "all" and titles() == ["Dos", "Tres", "Uno"]
-    assert [b.text().split()[-1] for b in w.view_filter.buttons.values()] == ["3", "1", "2", "1"]
+    # 0.21: dos partes; arranca en «Para cantar» si hay alguna lista
+    assert w.library_view == "ready" and titles() == ["Uno"]
+    assert [b.text().split()[-1] for b in w.view_filter.buttons.values()] == ["1", "2", "1"]
+    w.set_library_view("all")
+    assert titles() == ["Dos", "Tres", "Uno"]
     assert w.nav_library.text().split() == ["Biblioteca", "3"]
     w.view_filter.buttons["ready"].click()
     assert w.library_view == "ready" and titles() == ["Uno"]
@@ -338,11 +341,12 @@ def test_mark_several_songs_and_add_to_queue(libdir):
     for t in ("Dos", "Cuatro"):
         w.table.item(row_of(t), 0).setCheckState(Qt.Checked)
     assert w.mark_label.text() == "2 marcadas" and w.mark_bar.isVisible()
-    assert w.btn_analyze.text() == "Preparar 2"
+    assert w.side_title.text() == "2 marcadas"
+    assert w.btn_side_prep.text() == "Añadir 2 a la cola de preparación"
     assert w.mark_all.checkState() == Qt.PartiallyChecked
     # Los botones actúan sobre las marcadas aunque haya otra fila seleccionada
     w.table.selectRow(row_of("Uno"))
-    w.btn_analyze.click()
+    w.btn_side_prep.click()
     app.processEvents()
     queued = [L.get(s).title for s in q.pending_songs()]
     assert queued == ["Dos", "Cuatro"]
@@ -353,7 +357,7 @@ def test_mark_several_songs_and_add_to_queue(libdir):
     w.mark_all.click()
     assert w.mark_label.text() == ""
     w.table.item(row_of("Tres"), 0).setCheckState(Qt.Checked)
-    w.btn_analyze_next.click()
+    w.btn_side_first.click()
     app.processEvents()
     assert [L.get(s).title for s in q.pending_songs()] == ["Tres", "Dos", "Cuatro"]
     w.close()

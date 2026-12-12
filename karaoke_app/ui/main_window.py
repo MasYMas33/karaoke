@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QImage, QKeySequence
+from PySide6.QtGui import QAction, QColor, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSlider,
+    QSplitter,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -383,16 +384,7 @@ class MainWindow(QMainWindow):
         self.mark_label.setObjectName("markCount")
         mb.addWidget(self.mark_label)
         mb.addStretch(1)
-        self.btn_turn_marked = QPushButton("Añadir a turnos")
-        self.btn_turn_marked.setObjectName("primary")
-        self.btn_turn_marked.setToolTip(self.act_turn.toolTip())
-        self.btn_turn_marked.clicked.connect(self.act_turn.trigger)
-        self.btn_analyze = QPushButton("Preparar")
-        self.btn_analyze.setToolTip(self.act_analyze.toolTip())
-        self.btn_analyze.clicked.connect(self.act_analyze.trigger)
-        self.btn_analyze_next = QPushButton("Preparar primero")
-        self.btn_analyze_next.setToolTip(self.act_analyze_next.toolTip())
-        self.btn_analyze_next.clicked.connect(self.act_analyze_next.trigger)
+        # 0.21: «Añadir a turnos» y «Preparar» de las marcadas están en el panel de la derecha
         self.btn_more = QPushButton("Más")
         more = QMenu(self.btn_more)
         for act in (self.act_sing, None, self.act_separate, self.act_lyrics, self.act_cancel,
@@ -402,7 +394,7 @@ class MainWindow(QMainWindow):
         self.btn_unmark = QPushButton("Desmarcar")
         self.btn_unmark.setObjectName("flat")
         self.btn_unmark.clicked.connect(self.clear_marks)
-        for b in (self.btn_turn_marked, self.btn_analyze, self.btn_analyze_next, self.btn_more, self.btn_unmark):
+        for b in (self.btn_more, self.btn_unmark):
             mb.addWidget(b)
         self.mark_bar.hide()
 
@@ -455,13 +447,171 @@ class MainWindow(QMainWindow):
         self.table.doubleClicked.connect(lambda _i: self._open_song())
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._table_menu)
-        v.addWidget(self.empty_hint, 1)
-        v.addWidget(self.table, 1)
-        tip = QLabel("Doble clic en una canción para ver su letra, su mezcla y su vídeo. "
-                     "Clic derecho para más opciones.")
-        tip.setObjectName("muted")
-        v.addWidget(tip)
+        for key in (Qt.Key_Return, Qt.Key_Enter):  # Intro abre la página completa de la canción
+            QShortcut(QKeySequence(key), self.table, self._open_song, context=Qt.WidgetShortcut)
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.addWidget(self.empty_hint, 1)
+        lv.addWidget(self.table, 1)
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        split.addWidget(left)
+        split.addWidget(self._build_side_panel())
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 0)
+        v.addWidget(split, 1)
         return page
+
+    def _build_side_panel(self) -> QWidget:
+        """0.21: panel a la derecha de la lista con todo lo de la canción elegida (o de las marcadas)."""
+        box = QFrame()
+        box.setObjectName("sidePanel")
+        box.setMinimumWidth(320)
+        box.setMaximumWidth(460)
+        v = QVBoxLayout(box)
+        v.setContentsMargins(16, 4, 0, 0)
+        v.setSpacing(8)
+        self.side_empty = QLabel("Elige una canción de la lista para ver qué le falta, ponerle la letra "
+                                 "o mandarla a preparar.")
+        self.side_empty.setObjectName("hint")
+        self.side_empty.setWordWrap(True)
+        self.side_empty.setAlignment(Qt.AlignCenter)
+        v.addWidget(self.side_empty, 1)
+
+        self.side_body = QWidget()
+        b = QVBoxLayout(self.side_body)
+        b.setContentsMargins(0, 0, 0, 0)
+        b.setSpacing(8)
+        self.side_title = QLabel("")
+        self.side_title.setObjectName("songTitle")
+        self.side_title.setWordWrap(True)
+        self.side_status = QLabel("")
+        self.side_status.setObjectName("muted")
+        self.side_status.setWordWrap(True)
+        self.side_status.setAccessibleName("Estado de la canción")
+        self.side_bar = QProgressBar()
+        self.side_bar.setRange(0, 1000)
+        self.side_bar.setTextVisible(False)
+        self.side_bar.setFixedHeight(6)
+        self.side_bar.setAccessibleName("Avance de la preparación")
+        for w in (self.side_title, self.side_status, self.side_bar):
+            b.addWidget(w)
+
+        def button(text, slot, tip=""):
+            btn = QPushButton(text)
+            btn.clicked.connect(slot)
+            if tip:
+                btn.setToolTip(tip)
+            return btn
+
+        self.btn_side_prep = button("Añadir a la cola de preparación", self.act_analyze.trigger,
+                                    "La IA separa las pistas y sincroniza la letra, después de las que ya esperan")
+        self.btn_side_first = button("Preparar ya (pasa delante)", self.act_analyze_next.trigger,
+                                     "La pone la primera de la cola de preparación")
+        self.btn_side_cancel = button("Quitar de la cola", self.act_cancel.trigger)
+        self.btn_side_sing = button("Cantar ahora", self.act_sing.trigger)
+        self.btn_side_turn = button("Añadir a turnos…", self.act_turn.trigger, self.act_turn.toolTip())
+        self.btn_side_open = button("Mezcla, tono y vídeo…", lambda: self._open_song(),
+                                    "Abre la página completa de la canción (Intro)")
+        self.btn_side_delete = button("Borrar…", self.act_delete.trigger)
+        self.btn_side_delete.setObjectName("flat")
+        b.addWidget(self.btn_side_prep)
+        for pair in ((self.btn_side_first, self.btn_side_cancel), (self.btn_side_sing, self.btn_side_turn),
+                     (self.btn_side_open, self.btn_side_delete)):
+            row = QHBoxLayout()  # en filas: si se oculta uno, el otro ocupa el hueco
+            row.setSpacing(8)
+            for btn in pair:
+                row.addWidget(btn, 1)
+            b.addLayout(row)
+
+        self.side_lyrics = LyricsPanel(self.library)
+        self.side_lyrics.player = self.player
+        self.side_lyrics.load_player = self._load_current
+        self.side_lyrics.request_sync.connect(self._sync_current)
+        self.side_lyrics.lyrics_changed.connect(self._lyrics_edited)
+        self.side_lyrics.setAccessibleName("Letra de la canción")
+        b.addWidget(self.side_lyrics, 1000)
+        b.addStretch(1)  # con varias marcadas (sin letra) los botones quedan arriba, juntos
+        v.addWidget(self.side_body, 1)
+        return box
+
+    @staticmethod
+    def _set_primary(button: QPushButton, on: bool) -> None:
+        if (button.objectName() == "primary") != on:
+            button.setObjectName("primary" if on else "")
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    def _missing_text(self, song: lib.Song) -> tuple[str, float | None]:
+        """Qué le falta a la canción, en palabras, y el avance (0-1) si se está preparando."""
+        if song.status == lib.SEPARATING:
+            frac, msg = self.progress_by_song.get(song.id, (0.0, "Empezando…"))
+            return f"Separando las pistas: {msg}", frac
+        if song.status == lib.QUEUED:
+            return f"{self._status_text(song)} para separar las pistas.", None
+        if song.lyrics_status == lib.LYR_WORKING:
+            frac, msg = self.lyrics_progress.get(song.id, (0.0, "Sincronizando…"))
+            return f"Letra: {msg}", frac
+        if song.lyrics_status == lib.LYR_QUEUED:
+            return "En cola para sincronizar la letra.", None
+        if song.status == lib.ERROR:
+            return f"No se pudieron separar las pistas: {song.error}", None
+        if song.lyrics_status == lib.LYR_ERROR:
+            return f"Error con la letra: {song.lyrics_error}", None
+        if self._is_analyzed(song):
+            return "Lista para cantar.", None
+        parts = []
+        if not song.has_stems():
+            parts.append("separar las pistas")
+        if song.lyrics_status != lib.LYR_SYNCED:
+            parts.append("sincronizar la letra" if song.lyrics_status == lib.LYR_TEXT else "la letra")
+        return "Falta: " + " y ".join(parts) + ".", None
+
+    def _update_side_panel(self) -> None:
+        if not hasattr(self, "side_body"):
+            return
+        marked = self.marked_ids()
+        song = self.current_song
+        self.side_empty.setVisible(not marked and song is None)
+        self.side_body.setVisible(bool(marked) or song is not None)
+        single = not marked and song is not None
+        self.side_lyrics.setVisible(single)
+        self.btn_side_open.setVisible(single)
+        if marked:
+            songs = [s for s in (self.library.get(i) for i in marked) if s is not None]
+            need = sum(1 for s in songs if not self._is_analyzed(s))
+            busy = sum(1 for s in songs if self.jobs.is_busy(s.id))
+            self.side_title.setText(f"{len(marked)} marcadas")
+            self.side_status.setText("Los botones actúan sobre las canciones marcadas. "
+                                     + (f"{need} sin preparar." if need else "Todas listas para cantar."))
+            self.side_bar.hide()
+            self.btn_side_prep.setText(f"Añadir {need} a la cola de preparación" if need > 1
+                                       else "Añadir a la cola de preparación")
+            ready, can_prep, can_cancel = need == 0, need > busy, busy > 0
+        elif song is not None:
+            self.side_title.setText(song.display_name)
+            text, frac = self._missing_text(song)
+            self.side_status.setText(text)
+            self.side_bar.setVisible(frac is not None)
+            if frac is not None:
+                self.side_bar.setValue(int(frac * 1000))
+            busy = self.jobs.is_busy(song.id)
+            ready = self._is_analyzed(song)
+            can_prep, can_cancel = not ready and not busy, busy
+            self.btn_side_prep.setText("Reintentar la preparación" if self._has_error(song)
+                                       else "Añadir a la cola de preparación")
+            self.side_lyrics.set_song(song, busy=song.lyrics_status in (lib.LYR_QUEUED, lib.LYR_WORKING))
+        else:
+            return
+        self.btn_side_prep.setVisible(can_prep)
+        self.btn_side_first.setVisible(can_prep or (can_cancel and not ready))
+        self.btn_side_cancel.setVisible(can_cancel)
+        self._set_primary(self.btn_side_prep, can_prep)
+        self._set_primary(self.btn_side_sing, ready)
+        self.btn_side_sing.setText("Cantar ahora" if ready else "Cantar sin preparar")
+        self.btn_side_sing.setToolTip(self.act_sing.toolTip() if ready else
+                                      "Sonará la canción original: sin quitar la voz y sin letra sincronizada")
 
     def _build_song_page(self) -> QWidget:
         page = QWidget()
@@ -489,8 +639,10 @@ class MainWindow(QMainWindow):
         col.addWidget(self.song_title)
         col.addWidget(self.song_status)
         head.addLayout(col, 1)
-        self.btn_separate = QPushButton("Separar pistas")
-        self.btn_separate.clicked.connect(self.separate_selected)
+        self.btn_separate = QPushButton("Añadir a la cola de preparación")
+        self.btn_separate.setToolTip("La IA separa las pistas y sincroniza la letra")
+        self.btn_separate.clicked.connect(
+            lambda: self.current_song and self.analyze_songs([self.current_song.id]))
         self.btn_song_turn = QPushButton("Añadir a turnos")
         self.btn_song_turn.setToolTip(self.act_turn.toolTip())
         self.btn_song_turn.clicked.connect(self.act_turn.trigger)
@@ -670,7 +822,8 @@ class MainWindow(QMainWindow):
         self.mic_quick = MicQuickPanel(self)
         self.setCentralWidget(root)
         self.library_view = ""
-        self.set_library_view("all")
+        songs = self.library.all_songs()
+        self.set_library_view("ready" if any(self._is_analyzed(s) for s in songs) else "todo")
         self.show_page(self.PAGE_LIBRARY)
         self._turns_changed()
         self._update_detail()
@@ -679,7 +832,8 @@ class MainWindow(QMainWindow):
     # Páginas (en el orden del QStackedWidget) y accesos antiguos que siguen funcionando
     PAGE_LIBRARY, PAGE_TURNS, PAGE_PREP, PAGE_SETTINGS, PAGE_SONG = 0, 1, 2, 3, 4
     PAGE_TODO, PAGE_READY, PAGE_MIC = 10, 11, 12
-    VIEWS = (("all", "Todas"), ("ready", "Listas"), ("todo", "Por preparar"), ("error", "Con error"))
+    # 0.21: dos partes (más «Con error» solo si hay). «all» sigue valiendo por código, sin botón.
+    VIEWS = (("ready", "Para cantar"), ("todo", "Por preparar"), ("error", "Con error"))
 
     def show_page(self, index: int) -> None:
         if index == self.PAGE_TODO:
@@ -720,6 +874,13 @@ class MainWindow(QMainWindow):
                 self.table.selectRow(row)
                 self.table.scrollToItem(it)
                 return True
+        song = self.library.get(song_id)
+        if song is not None and self.library_view != "all" and not self.search.text():
+            # 0.21: está en la otra parte de la biblioteca: se cambia a esa y se elige allí
+            view = "ready" if self._is_analyzed(song) else "todo"
+            if view != self.library_view:
+                self.set_library_view(view)
+                return self.select_song(song_id)
         return False
 
     def set_library_view(self, view: str) -> None:
@@ -798,8 +959,9 @@ class MainWindow(QMainWindow):
         self.table.blockSignals(False)
         self.marked &= {s.id for s in everything}
         filtering = bool(self.search.text())
-        self.count_label.setText(f"{len(songs)} de {in_view} canciones" if filtering else
-                                 f"{in_view} canción" if in_view == 1 else f"{in_view} canciones")
+        self.count_label.setText(f"{len(songs)} de {in_view}" if filtering else "")
+        for col in (3, 4):  # en «Para cantar» todo está hecho: sobran las columnas de estado
+            self.table.setColumnHidden(col, self.library_view == "ready")
         has_any = bool(songs) or filtering
         if not everything:
             hint = ("Tu biblioteca está vacía.\n\nPulsa «Añadir música» para elegir las carpetas donde "
@@ -809,8 +971,8 @@ class MainWindow(QMainWindow):
         elif self.library_view == "error":
             hint = "Ninguna canción tiene errores."
         else:
-            hint = ("Todavía no hay canciones listas.\n\nEn «Por preparar», marca canciones y pulsa "
-                    "«Preparar».\nCuando la IA termine aparecerán aquí.")
+            hint = ("Todavía no hay canciones listas.\n\nEn «Por preparar», elige una canción y pulsa "
+                    "«Añadir a la cola de preparación».\nCuando la IA termine aparecerá aquí.")
         self.empty_hint.setText(hint)
         self.empty_hint.setVisible(not has_any)
         self.table.setVisible(has_any)
@@ -982,13 +1144,9 @@ class MainWindow(QMainWindow):
                                 f"{n_marked} marcadas" if n_marked else "")
         self.btn_unmark.setVisible(n_marked > 0)
         self.mark_bar.setVisible(n_marked > 0)
-        marked = [self.library.get(sid) for sid in visible if sid in self.marked]
-        need = [s for s in marked if s is not None and not self._is_analyzed(s)]
-        self.btn_analyze.setVisible(bool(need))
-        self.btn_analyze_next.setVisible(bool(need))
-        self.btn_analyze.setText(f"Preparar {len(need)}" if len(need) > 1 else "Preparar")
         pending = self.library_view != "ready"
         self.btn_analyze_all.setVisible(pending and n_marked == 0)
+        self._update_side_panel()
 
     def _table_menu(self, pos) -> None:
         if not self.target_ids():
@@ -1020,7 +1178,7 @@ class MainWindow(QMainWindow):
             self.set_marked(ids, False)  # ya están en la cola
             self.statusBar().showMessage(f"{n} canción(es) añadida(s) a la cola.", 6000)
         if n == 0:
-            self.statusBar().showMessage("Esas canciones ya están analizadas (pistas y letra sincronizada).", 6000)
+            self.statusBar().showMessage("Esas canciones ya están preparadas (pistas y letra sincronizada).", 6000)
 
     def analyze_pending(self) -> None:
         ids = [self.table.item(r, 0).data(Qt.UserRole) for r in range(self.table.rowCount())]
@@ -1028,7 +1186,7 @@ class MainWindow(QMainWindow):
                and s.status != lib.ERROR]
         n = self.analyze_songs(ids)
         self.statusBar().showMessage(f"{n} canción(es) añadida(s) a la cola." if n
-                                     else "No hay canciones pendientes de analizar.", 8000)
+                                     else "No hay canciones pendientes de preparar.", 8000)
 
     # ---- carpetas de música ----------------------------------------------
     def open_folders(self) -> None:
@@ -1062,11 +1220,14 @@ class MainWindow(QMainWindow):
                 self.refresh()
 
     def _scan_finished(self, added: list, errors: list) -> None:
+        if added and self.library_view == "ready":
+            self.library_view = ""  # las nuevas están en «Por preparar»: se enseñan
+            self.set_library_view("todo")
         self.refresh()
         if added:
             self.statusBar().showMessage(
-                f"{len(added)} canción(es) nueva(s) en la biblioteca. Márcalas y pulsa «Preparar» "
-                "(o «Preparar todo lo pendiente»).", 15000)
+                f"{len(added)} canción(es) nueva(s) en «Por preparar». Elige una y pulsa «Añadir a la cola "
+                "de preparación» (o «Preparar todo lo pendiente»).", 15000)
         else:
             self.statusBar().showMessage("Carpetas revisadas: no hay canciones nuevas.", 6000)
         if errors:
@@ -1092,6 +1253,8 @@ class MainWindow(QMainWindow):
                     self.jobs.enqueue_separation(song.id)
             except Exception as exc:
                 errors.append(f"{path.name}: {exc}")
+        if imported and self.library_view == "ready":
+            self.set_library_view("todo")  # las nuevas están en «Por preparar»
         self.refresh()
         if imported:
             self.statusBar().showMessage(f"{imported} canción(es) importada(s). Separando pistas en segundo plano…", 8000)
@@ -1269,6 +1432,7 @@ class MainWindow(QMainWindow):
                                                                                   lib.LYR_WORKING)))
         self._update_now_playing(song)
         self._update_side_for(song)
+        self._update_side_panel()
         if song is None:
             self.song_title.setText("Elige una canción")
             self.song_status.setText("Vuelve a la Biblioteca y elige una canción.")
@@ -1279,7 +1443,6 @@ class MainWindow(QMainWindow):
             return
         self.song_title.setText(song.display_name)
         separated = song.status == lib.SEPARATED and song.has_stems()
-        busy = song.status in (lib.QUEUED, lib.SEPARATING)
         if song.status == lib.SEPARATING:
             frac, msg = self.progress_by_song.get(song.id, (0.0, "Empezando…"))
             self.song_status.setText(msg)
@@ -1299,8 +1462,15 @@ class MainWindow(QMainWindow):
                 lib.ERROR: f"Error al separar: {song.error}",
             }
             self.song_status.setText(texts.get(song.status, ""))
-        self.btn_separate.setVisible(not separated and not busy)
-        self.btn_separate.setText("Reintentar separación" if song.status == lib.ERROR else "Separar pistas")
+        ready = self._is_analyzed(song)
+        self.btn_separate.setVisible(not ready and not self.jobs.is_busy(song.id))
+        self.btn_separate.setText("Reintentar la preparación" if self._has_error(song)
+                                  else "Añadir a la cola de preparación")
+        self._set_primary(self.btn_separate, not ready)
+        self._set_primary(self.btn_song_sing, ready)
+        self.btn_song_sing.setText("Cantar ahora" if ready else "Cantar sin preparar")
+        self.btn_song_sing.setToolTip(self.act_sing.toolTip() if ready else
+                                      "Sonará la canción original: sin quitar la voz y sin letra sincronizada")
         self.mixer_box.setEnabled(separated)
         self.btn_play.setEnabled(True)
 

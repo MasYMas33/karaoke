@@ -840,10 +840,15 @@ class LyricsPanel(QWidget):
         stems = bool(song and song.has_stems())
         for b in (self.btn_edit, self.btn_search, self.lang):
             b.setEnabled(song is not None and not busy)
-        self.btn_sync.setEnabled(has and stems and not busy)
-        self.btn_transcribe.setEnabled(stems and not busy)
-        self.btn_timing.setEnabled(has and not busy and bool(self.lyrics and self.lyrics.is_synced()))
-        self.btn_export.setEnabled(has and bool(self.lyrics and self.lyrics.has_line_times()))
+        # 0.21: lo que aún no se puede usar se oculta (antes salía gris sin decir por qué);
+        # el texto de arriba explica cuándo aparece
+        synced = has and bool(self.lyrics and self.lyrics.is_synced())
+        self.btn_sync.setVisible(has and stems)
+        self.btn_transcribe.setVisible(stems)
+        self.btn_timing.setVisible(synced)
+        self.btn_export.setVisible(has and bool(self.lyrics and self.lyrics.has_line_times()))
+        for b in (self.btn_sync, self.btn_transcribe, self.btn_timing):
+            b.setEnabled(not busy)
         self.info.setText(self._info_text(song, has, stems))
 
     def _info_text(self, song, has: bool, stems: bool) -> str:

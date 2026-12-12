@@ -154,7 +154,7 @@ class SongInfoPanel(QWidget):
             self.badge.setText("Pistas listas, sin letra sincronizada")
             self.badge.setProperty("state", "partial")
         else:
-            self.badge.setText("Sin analizar")
+            self.badge.setText("Sin preparar")
             self.badge.setProperty("state", "todo")
         self.badge.style().unpolish(self.badge)
         self.badge.style().polish(self.badge)

@@ -31,7 +31,7 @@ LYR_MISSING = "sin_letra" # no se encontró ni se pudo transcribir
 LYR_ERROR = "error"
 
 LYRICS_LABELS = {
-    LYR_NONE: "—",
+    LYR_NONE: "Falta",
     LYR_QUEUED: "En cola",
     LYR_WORKING: "Sincronizando…",
     LYR_TEXT: "Sin sincronizar",
@@ -41,7 +41,7 @@ LYRICS_LABELS = {
 }
 
 STATUS_LABELS = {
-    IMPORTED: "Importada",
+    IMPORTED: "Sin separar",
     QUEUED: "En cola",
     SEPARATING: "Separando…",
     SEPARATED: "Separada",

@@ -511,7 +511,7 @@ def test_main_window_lyrics_panel(libdir, monkeypatch, tmp_path):
     win.table.selectRow(0)
     panel = win.lyrics_panel
     assert panel.song.id == song.id and "2 palabras sincronizadas" in panel.info.text()
-    assert panel.btn_timing.isEnabled() and not panel.btn_sync.isEnabled()  # sin pistas aún
+    assert panel.btn_timing.isVisibleTo(panel) and not panel.btn_sync.isVisibleTo(panel)  # sin pistas aún
     panel.update_time(1.2)
     assert "#ffd24a" in panel.preview.text() and "mundo" in panel.preview.text()
     win.close()

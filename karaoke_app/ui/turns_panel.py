@@ -104,7 +104,7 @@ class TurnsPanel(QWidget):
             name = song.display_name if song else "(canción borrada)"
             warn = ""
             if song and not (song.has_stems() and song.lyrics_status == lib.LYR_SYNCED):
-                warn = "\n   ⚠ sin analizar del todo" if not song.has_stems() else "\n   ⚠ letra sin sincronizar"
+                warn = "\n   ⚠ sin preparar" if not song.has_stems() else "\n   ⚠ letra sin sincronizar"
             face = self.avatar(turn.singer) if turn.singer else ""
             who = (f"{face} " if face else "") + (turn.singer or "Sin nombre") + ("  📱" if turn.guest else "")
             item = QListWidgetItem(f"{i + 1}. {who}\n   {name}{warn}")
