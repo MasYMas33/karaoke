@@ -19,3 +19,9 @@ def test_txt_de_letra_normal_sigue_igual(tmp_path):
     (tmp_path / "a.txt").write_text("hola mundo\nadios", encoding="utf-8")
     assert lyrics_local.find_local(tmp_path / "a.mp3").source == "manual"
     assert ultrastar.for_audio(tmp_path / "a.mp3") is None
+
+
+def test_sin_mp3_en_cabecera_y_un_solo_audio(tmp_path):
+    (tmp_path / "audio.flac").write_bytes(b"x")
+    (tmp_path / "letra.txt").write_text(TXT.replace("#MP3:cancion.mp3\n", ""), encoding="utf-8")
+    assert lyrics_local.find_local(tmp_path / "audio.flac").source == "ultrastar"

@@ -91,7 +91,7 @@ def parse_ultrastar(text: str) -> dict:
 
 def looks_like(text: str) -> bool:
     head = text[:2000].upper()
-    return "#BPM" in head and ("#MP3" in head or "#AUDIO" in head)
+    return "#BPM" in head and ("#MP3" in head or "#AUDIO" in head or "#TITLE" in head)
 
 
 def find_audio(folder: Path, headers: dict) -> Path | None:
@@ -134,7 +134,8 @@ def for_audio(audio: Path) -> "Lyrics | None":  # noqa: F821
         except ValueError:
             continue
         named = {us["headers"].get(k, "").lower() for k in ("AUDIO", "MP3")}
-        if (audio.name.lower() in named or txt.stem == audio.stem) and us["lines"]:
+        alone = len(cands) == 1 and sum(p.suffix.lower() in AUDIO_EXT for p in audio.parent.iterdir()) == 1
+        if (audio.name.lower() in named or txt.stem == audio.stem or alone) and us["lines"]:
             lang = LANGS.get(us["headers"].get("LANGUAGE", "").strip().lower(), "")
             return to_lyrics(us["lines"], lang, with_word_times=True)
     return None
