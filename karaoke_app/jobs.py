@@ -636,6 +636,13 @@ class JobQueue(QObject):
         if lyr is None and not force_transcribe:
             cands, bonus = self._lyrics_candidates(song, verify, emit, lyrics_local, lyrics_search,
                                                    parse_lrc, from_text)
+            if cands and cands[0].source == "ultrastar" and cands[0].is_synced():
+                # 0.20.8: UltraStar de la carpeta: ya está sincronizada a mano, se usa tal cual
+                lyr = cands[0]
+                lyr.language = language or lyr.language or detect_language(lyr.text)
+                print("Letra: UltraStar de la carpeta, se usa con sus tiempos")
+                save(lyr, None)
+                return
             if cands and verify:
                 choice = alignment.choose_and_sync(
                     cands, song.vocals_path, language, st.device, bonus, progress=emit,
