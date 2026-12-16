@@ -58,6 +58,7 @@ jobs:
           name: KaraokeIA-Setup-${{ steps.version.outputs.value }}
           path: build/installer/*.exe
           if-no-files-found: error
+          retention-days: 3
       - name: Publicar versión (etiqueta v*, o push a main/publicar)
         if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
