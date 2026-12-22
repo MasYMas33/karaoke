@@ -52,12 +52,6 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
           & $iscc "/DAppVersion=${{ steps.version.outputs.value }}" packaging/installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup falló" }
-      - name: Subir el instalador
-        uses: actions/upload-artifact@v4
-        with:
-          name: KaraokeIA-Setup-${{ steps.version.outputs.value }}
-          path: build/installer/*.exe
-          if-no-files-found: error
       - name: Publicar versión (etiqueta v*, o push a main/publicar)
         if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
