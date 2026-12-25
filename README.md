@@ -241,6 +241,13 @@ Un solo menú a la izquierda con cuatro sitios, y cada cosa en un único lugar:
 - **Inglés con su propio modelo de alineado** (antes MMS): menos palabras muy lejos de su sitio y la letra correcta destaca más al elegir entre varias. MMS sigue para los idiomas con letras latinas sin modelo propio, y en Ajustes se puede elegir.
 - Medido el 04-12 (`herramientas/probar_texto.py` y `medir_letra.py`): con 16 canciones UltraStar, palabras a menos de 0,3 s 81,5 % → 83,2 % y a más de 2 s 15,0 % → 12,4 % (Villancico 76 → 96 %, Let It Be 86 → 98 %, Sweet Child 63 → 81 %). JamendoLyrics, solo texto: 93,1 % → 92,9 % con la mitad de error medio (0,70 → 0,38 s); con LRC 93,5 % → 93,8 %. Otras 4 canciones de examen siguen al 98,8 %.
 
+### Pedir canciones que no están (0.22)
+- Se enciende en **Ajustes > Modo fiesta > «Los invitados pueden pedir canciones que no están en la biblioteca»** (apagado de serie). En el móvil aparece un formulario con título y artista, y cada invitado ve cómo van las suyas. Hasta 3 a la vez por móvil y 50 en total.
+- Las peticiones salen en **Turnos > Canciones pedidas que no están**. **No se busca ni se descarga nada hasta que marcas una o varias y pulsas «Descargar»**. También se pueden rechazar, corregir (si el título está mal escrito) o añadir una a mano.
+- La descarga la hace [slskd](https://github.com/slskd/slskd) 0.26.2 (AGPL-3.0, sin modificar, en `herramientas/slskd`), un cliente de Soulseek que la app abre como programa aparte solo cuando hace falta y cierra a los 5 minutos sin trabajo. Solo escucha en este equipo, con una clave nueva cada vez, y no comparte carpetas. La app elige un MP3 o FLAC con ese título y artista, evita directos y versiones, y si alguien no lo envía prueba con otra persona (hasta 5).
+- Necesita **una cuenta de Soulseek solo para el karaoke**: con la misma que uses en otro programa se desconectan entre sí. Se guarda cifrada por Windows, fuera de los ajustes. Las [normas de Soulseek](https://www.slsknet.org/news/node/681) no admiten programas automáticos (pueden cerrar la cuenta) y piden compartir y descargar solo lo que tengas permiso para usar.
+- Al bajar, la canción se importa, se prepara la primera de la cola y el invitado entra solo en los turnos. Con la pantalla de karaoke abierta se prepara **en los descansos entre turnos**, sin quitar la pausa mientras se canta.
+
 ## Instalación
 No hace falta instalar Python ni nada más: el instalador lo trae todo.
 

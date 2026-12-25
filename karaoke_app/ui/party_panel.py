@@ -207,6 +207,12 @@ class PartyPage(QWidget):
         fw.addWidget(self.btn_fw)
         form.addRow("Firewall:", fw)
         v.addLayout(form)
+        from .requests_panel import AccountBox
+
+        title = QLabel("<b>Canciones que no están en la biblioteca</b>")
+        v.addWidget(title)
+        self.asks = AccountBox(host)
+        v.addWidget(self.asks)
         v.addStretch(1)
         self.refresh()
 

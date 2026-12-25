@@ -134,6 +134,13 @@ class TurnsPage(QWidget):
         box, bv = card()
         bv.addWidget(panel)
         left.addWidget(box, 1)
+        # Canciones que piden los invitados y no están (0.22); solo si se permite o queda alguna
+        from .requests_panel import RequestsBox
+
+        self.requests_card, rv = card("Canciones pedidas que no están")
+        self.requests_box = RequestsBox(host.requests)
+        rv.addWidget(self.requests_box)
+        left.addWidget(self.requests_card, 1)
         h.addLayout(left, 1)
 
         side = QVBoxLayout()
@@ -214,6 +221,7 @@ class TurnsPage(QWidget):
         matrix, _url = self.host.party_qr()
         self.qr.set_matrix(matrix)
         self.qr.setVisible(matrix is not None)
+        self.requests_card.setVisible(bool(s.party_asks) or bool(self.host.requests.list.items))
 
 
 # ---------------------------------------------------------------------------------------------

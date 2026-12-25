@@ -136,6 +136,7 @@ class Settings:
     party_ip: str = ""            # dirección que sale en el QR; vacío = la de la wifi/cable
     party_remote: bool = True     # 0.19: entrar por internet, sin la wifi de casa (túnel de Cloudflare)
     party_hours: int = 12         # 0.19: horas que vale el código secreto del QR
+    party_asks: bool = False      # 0.22: pedir desde el móvil canciones que no están (se descargan de Soulseek)
     bgm_enabled: bool = True      # música de fondo entre turnos (con la pantalla de karaoke abierta)
     bgm_volume: float = 0.35
     bgm_folder: str = ""          # vacío = canciones de la biblioteca al azar
