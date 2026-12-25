@@ -70,6 +70,7 @@ $zip = Join-Path $Build "slskd.zip"
 Invoke-WebRequest "https://github.com/slskd/slskd/releases/download/$SlskdVersion/slskd-$SlskdVersion-win-x64.zip" -OutFile $zip
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
 Write-Host "slskd $SlskdVersion SHA256: $hash"
+if ($hash -ne "FFE186ECBEDCE15BF19B6A690C6213C669F34ACC793EF53AA92390A5CD9C48F0") { throw "El zip de slskd no es el esperado" }
 $Slskd = Join-Path $Tools "slskd"
 Expand-Archive $zip -DestinationPath $Slskd -Force
 Set-Content -Path (Join-Path $Slskd "CODIGO-FUENTE.txt") -Encoding utf8 -Value "slskd $SlskdVersion, sin modificar. Licencia AGPL-3.0 (ver LICENSE). Codigo: https://github.com/slskd/slskd/tree/$SlskdVersion"
