@@ -48,6 +48,7 @@ from ..turns import TurnQueue
 from ..profiles import ProfileBook
 from .profiles_dialog import ProfilesDialog
 from .. import party, tunnel
+from ..song_requests import WAITING
 from ..bgm import BackgroundMusic
 from .party_panel import PartyBox
 from .settings_window import SettingsWindow
@@ -59,6 +60,7 @@ from .mic_panel import MicPanel
 from .song_info import SongInfoPanel
 from .turns_panel import TurnsPanel
 from .pages import MicQuickPanel, PrepPage, Segmented, TurnsPage
+from .requests_panel import Requests
 
 
 def fmt_time(seconds: float) -> str:
@@ -167,6 +169,7 @@ class MainWindow(QMainWindow):
         self._party_qr_cache: tuple[str, list] | None = None
         self._party_labels: dict[int, str] = {}
         self._party_ticks = 0
+        self.requests = Requests(self)  # 0.22: canciones pedidas que no están en la biblioteca
         self._party_dialog = None  # sección «Modo fiesta» de Ajustes, cuando ya existe
         self.settings_window: SettingsWindow | None = None
         self.bgm = BackgroundMusic(self.player, settings,
@@ -1645,13 +1648,17 @@ class MainWindow(QMainWindow):
         self.settings.master_volume = round(float(self.player.master), 2)
         self.settings.save()
 
+    def between_turns(self) -> bool:
+        """Con la pantalla de karaoke abierta y sin nadie cantando (una canción en pausa no cuenta)."""
+        p = self.player
+        return (self.karaoke is not None and self.karaoke.isVisible() and not p.playing
+                and (not p.tracks or p.position == 0 or p.position >= p.length))
+
     def _tick(self) -> None:
         self._poll_tone()
         self._party_tick()
-        p = self.player
-        between = (self.karaoke is not None and self.karaoke.isVisible() and not p.playing
-                   and (not p.tracks or p.position == 0 or p.position >= p.length))
-        self.bgm.update(between)
+        self.requests.tick()
+        self.bgm.update(self.between_turns())
         self.singing.set_song(self.loaded_song(), self.now_singer)
         self.singing.update()
         self._record_history()
@@ -1900,6 +1907,8 @@ class MainWindow(QMainWindow):
         """0.19.2: con la pantalla de karaoke abierta la cola espera (si está así en Ajustes), para
         que analizar canciones no provoque cortes en el sonido mientras se canta."""
         singing = not closing and self.karaoke is not None and self.karaoke.isVisible()
+        if singing and self.requests.needs_breaks() and self.between_turns():
+            singing = False  # 0.22: lo que piden los invitados se prepara en los descansos
         if singing and getattr(self.settings, "pause_while_singing", True):
             if not self.jobs.paused:
                 self.jobs.pause()
@@ -2074,9 +2083,13 @@ class MainWindow(QMainWindow):
 
     def _turns_changed(self) -> None:
         self.turns_panel.refresh()
-        n = len(self.turns)
-        self.nav_turns.setText(f"Turnos   {n}" if n else "Turnos")
+        self.update_turns_badge()
         self._publish_party()
+
+    def update_turns_badge(self) -> None:
+        n, asks = len(self.turns), self.requests.list.count(WAITING)
+        self.nav_turns.setText("Turnos" + (f"   {n}" if n else "") + (f"   ({asks} pedidas)" if asks > 1 else
+                                                                         "   (1 pedida)" if asks else ""))
 
     # ---- modo fiesta (0.12) -------------------------------------------------------
     def party_running(self) -> bool:
@@ -2144,6 +2157,7 @@ class MainWindow(QMainWindow):
                 on = False
             else:
                 self._publish_catalog()
+                self.requests.publish()
                 self._set_party_remote(bool(s.party_remote))
                 self.party_settings_changed()
         else:
@@ -2250,6 +2264,8 @@ class MainWindow(QMainWindow):
                 changed = True
             elif req.kind == "remove":
                 changed = self.turns.remove_uid(req.uid, req.guest) or changed
+            else:
+                self.requests.handle(req)
         if changed:
             self._turns_changed()  # también publica
             return
@@ -2380,6 +2396,7 @@ class MainWindow(QMainWindow):
             self.karaoke.close()
         self.player.stop()
         self.scanner.stop()
+        self.requests.shutdown()
         self.jobs.shutdown()
         super().closeEvent(event)
 

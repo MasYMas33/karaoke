@@ -36,6 +36,7 @@ from urllib.parse import parse_qs, urlparse
 DEFAULT_PORT = 8765
 MAX_NAME = 24          # caracteres del nombre de quien canta
 MAX_RESULTS = 60       # canciones por búsqueda
+MAX_ASKS = 3           # canciones que no están pedidas a la vez por cada móvil (0.22)
 MAX_SINGERS = 30      # cantantes que se ofrecen en el móvil para elegir con un toque (0.13)
 FIREWALL_RULE = "Karaoke IA - modo fiesta"
 DEFAULT_HOURS = 12     # horas que vale el código del QR
@@ -76,11 +77,13 @@ class CatalogSong:
 @dataclass
 class Request:
     """Lo que pide un móvil. La ventana lo aplica en su hilo."""
-    kind: str            # "add" | "remove"
+    kind: str            # "add" | "remove" | "ask" (pedir una que no está) | "unask"
     guest: str           # identificador del móvil (se guarda en el propio móvil)
     singer: str = ""
     song_id: int = 0
-    uid: str = ""        # turno que se quiere quitar
+    uid: str = ""        # turno (o petición) que se quiere quitar
+    artist: str = ""     # "ask": lo que ha escrito el invitado
+    title: str = ""
 
 
 @dataclass
@@ -92,6 +95,8 @@ class PartyState:
     open: bool = True                   # se aceptan turnos nuevos
     max_per_guest: int = 2              # turnos pendientes por móvil (0 = sin límite)
     singers: list[dict] = field(default_factory=list)  # perfiles (0.13): {"nombre","avatar","guests"}
+    asks_on: bool = False               # 0.22: se pueden pedir canciones que no están
+    asks: list[dict] = field(default_factory=list)  # {"uid","cancion","clave","estado","texto","guest","abierta"}
     version: int = 0
 
     def __post_init__(self):
@@ -121,6 +126,10 @@ class PartyState:
             if max_per_guest is not None:
                 self.max_per_guest = max_per_guest
             self.version += 1
+
+    def publish_asks(self, on: bool, asks: list[dict]) -> None:
+        with self._lock:
+            self.asks_on, self.asks = on, asks
 
     def take_requests(self) -> list[Request]:
         out = []
@@ -153,7 +162,11 @@ class PartyState:
             singers = [{"nombre": p["nombre"], "avatar": p.get("avatar", ""), "mio": p in mine}
                        for p in (mine + rest)[:MAX_SINGERS]]
             return {"ahora": self.now, "turnos": turns, "abierto": self.open,
-                    "canciones": len(self.catalog), "version": self.version, "cantantes": singers}
+                    "canciones": len(self.catalog), "version": self.version, "cantantes": singers,
+                    "pedir": self.asks_on and self.open,
+                    # Cada móvil solo ve lo que ha pedido él
+                    "peticiones": [{k: a[k] for k in ("uid", "cancion", "estado", "texto")} for a in self.asks
+                                   if guest and a.get("guest") == guest]}
 
     def request_add(self, guest: str, singer: str, song_id: int) -> tuple[bool, str]:
         singer = clean_name(singer)
@@ -184,6 +197,45 @@ class PartyState:
             return False, "Ese turno ya no está en la cola."
         self._requests.put(Request("remove", guest, uid=uid))
         return True, "Turno quitado."
+
+    def request_song(self, guest: str, singer: str, artist: str, title: str) -> tuple[bool, str]:
+        """Pedir una canción que no está. Solo la apunta: la descarga la ordena el dueño."""
+        from .song_requests import GUEST_LABELS, MAX_WAITING, WAITING, clean_text, same_song
+
+        singer, artist, title = clean_name(singer), clean_text(artist), clean_text(title)
+        if not singer:
+            return False, "Escribe tu nombre para pedir una canción."
+        if not all(any(c.isalnum() for c in t) for t in (artist, title)):
+            return False, "Escribe el título y el artista."
+        key = same_song(artist, title)
+        with self._lock:
+            if not (self.asks_on and self.open):
+                return False, "Ahora mismo no se pueden pedir canciones nuevas."
+            pending = [a for a in self.asks if a["abierta"]]
+            if any(a["clave"] == key for a in pending):
+                return False, "Esa canción ya está pedida."
+            if sum(1 for a in pending if a["guest"] == guest) >= MAX_ASKS:
+                return False, f"Ya has pedido {MAX_ASKS} canciones. Espera a que estén listas."
+            if len(pending) >= MAX_WAITING:
+                return False, "Hay demasiadas canciones pedidas. Prueba dentro de un rato."
+            # Se cuenta ya, como en request_add
+            self.asks = self.asks + [{"uid": "", "cancion": f"{artist} – {title}", "clave": key, "estado": WAITING,
+                                      "texto": GUEST_LABELS[WAITING], "guest": guest, "abierta": True}]
+        self._requests.put(Request("ask", guest, singer, artist=artist, title=title))
+        return True, f"Pedida: «{title}». Cuando la acepten y esté lista, entrarás solo en la cola."
+
+    def request_unask(self, guest: str, uid: str) -> tuple[bool, str]:
+        from .song_requests import WAITING
+
+        with self._lock:
+            ok = bool(uid) and any(a["uid"] == uid and a["guest"] == guest and a["estado"] == WAITING
+                                   for a in self.asks)
+            if ok:
+                self.asks = [a for a in self.asks if a["uid"] != uid]
+        if not ok:
+            return False, "Esa petición ya no se puede quitar."
+        self._requests.put(Request("unask", guest, uid=uid))
+        return True, "Petición quitada."
 
 
 # ---- servidor -----------------------------------------------------------------
@@ -340,6 +392,11 @@ class _Handler(BaseHTTPRequestHandler):
             ok, msg = self.state.request_add(guest, str(data.get("nombre", "")), song_id)
         elif path == "/api/quitar":
             ok, msg = self.state.request_remove(guest, str(data.get("turno", ""))[:40])
+        elif path == "/api/pedir":
+            ok, msg = self.state.request_song(guest, data.get("nombre", ""), data.get("artista", ""),
+                                              data.get("titulo", ""))
+        elif path == "/api/quitar-peticion":
+            ok, msg = self.state.request_unask(guest, str(data.get("peticion", ""))[:40])
         else:
             self._json({"error": "No encontrado"}, 404)
             return

@@ -53,6 +53,11 @@
     border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,.4); display: none; }
   #toast.ok { border-color: var(--ok); }
   #toast.err { border-color: var(--warn); }
+  .ask { margin-top: 24px; padding: 14px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); }
+  .ask h2 { font-size: 17px; margin: 0; }
+  .ask input { background: var(--bg); }
+  .ask form button { width: 100%; margin-top: 14px; }
+  #asks:empty { display: none; }
   .hidden { display: none !important; }
   section:focus { outline: none; }
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
@@ -81,6 +86,17 @@
     <input id="q" type="search" autocomplete="off" placeholder="Título o artista">
     <ul id="results" aria-label="Canciones"></ul>
     <p id="resultsInfo" class="sr-only" role="status" aria-live="polite"></p>
+    <div id="ask" class="ask hidden">
+      <h2>¿No está tu canción? Pídela</h2>
+      <form id="askForm">
+        <label for="askTitle">Título</label>
+        <input id="askTitle" maxlength="80" autocomplete="off" required>
+        <label for="askArtist">Artista</label>
+        <input id="askArtist" maxlength="80" autocomplete="off" required>
+        <button id="askSend">Pedir esta canción</button>
+      </form>
+      <ul id="asks" aria-label="Canciones que has pedido"></ul>
+    </div>
   </section>
   <section id="tabCola" class="hidden" role="tabpanel" aria-labelledby="btnCola" tabindex="-1">
     <ul id="queue" aria-label="Turnos"></ul>
@@ -206,7 +222,8 @@ async function search() {
     $("resultsInfo").textContent = q ? (data.canciones.length === 1 ? "1 canción" :
                                        data.canciones.length + " canciones") : "";
     if (!data.canciones.length) {
-      empty(list, q ? "No hay ninguna canción con «" + q + "». Prueba con otra palabra." :
+      empty(list, q ? "No hay ninguna canción con «" + q + "». Prueba con otra palabra" +
+                        ($("ask").classList.contains("hidden") ? "." : " o pídela aquí abajo.") :
                       "Todavía no hay canciones listas para cantar.");
       return;
     }
@@ -244,6 +261,55 @@ async function signUp(song, button) {
   }
 }
 
+// ---- pedir una canción que no está ----
+let asksKey = null;
+$("askForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = $("name").value.trim();
+  if (!name) {
+    toast("Escribe primero tu nombre.", false);
+    $("name").focus();
+    return;
+  }
+  $("askSend").disabled = true;
+  try {
+    const r = await api("api/pedir", { nombre: name, titulo: $("askTitle").value, artista: $("askArtist").value });
+    toast(r.mensaje, r.ok);
+    if (r.ok) { $("askTitle").value = $("askArtist").value = ""; refresh(); }
+  } catch (err) {
+    toast("No se ha podido pedir. Inténtalo otra vez.", false);
+  } finally {
+    $("askSend").disabled = false;
+  }
+});
+async function removeAsk(uid) {
+  try {
+    const r = await api("api/quitar-peticion", { peticion: uid });
+    toast(r.mensaje, r.ok);
+    refresh();
+  } catch (e) {
+    toast("No se ha podido quitar. Inténtalo otra vez.", false);
+  }
+}
+function showAsks(on, list) {
+  $("ask").classList.toggle("hidden", !on && !list.length);
+  $("askForm").classList.toggle("hidden", !on);
+  const key = JSON.stringify(list);
+  if (key === asksKey) return;
+  asksKey = key;
+  $("asks").replaceChildren(...list.map((a) => {
+    let b = null;
+    if (a.estado === "pedida" && a.uid) {
+      b = document.createElement("button");
+      b.className = "ghost";
+      b.textContent = "Quitar";
+      b.setAttribute("aria-label", "Quitar mi petición de " + a.cancion);
+      b.addEventListener("click", () => removeAsk(a.uid));
+    }
+    return row(a.cancion, a.texto, b);
+  }));
+}
+
 // ---- cola ----
 async function removeTurn(uid) {
   try {
@@ -264,6 +330,7 @@ async function refresh() {
   $("nowText").textContent = now ? (now.cantante ? who(now.cantante, now.avatar) + " · " : "") + now.cancion
                                  : "Nadie está cantando todavía";
   showSingers(data.cantantes);
+  showAsks(data.pedir, data.peticiones);
   if (isOpen !== data.abierto) {
     isOpen = data.abierto;
     lastQuery = null; search();

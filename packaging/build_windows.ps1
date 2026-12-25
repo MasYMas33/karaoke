@@ -63,6 +63,21 @@ if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "Cloudf
 & $cf --version
 if ($LASTEXITCODE -ne 0) { throw "cloudflared.exe no arranca" }
 
+# 5c. slskd (0.22): descarga de Soulseek lo que piden los invitados. Programa aparte y sin modificar
+#     (AGPL-3.0: su LICENSE va en la misma carpeta). Versión fija; no lleva firma digital.
+$SlskdVersion = "0.26.2"
+$zip = Join-Path $Build "slskd.zip"
+Invoke-WebRequest "https://github.com/slskd/slskd/releases/download/$SlskdVersion/slskd-$SlskdVersion-win-x64.zip" -OutFile $zip
+$hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+Write-Host "slskd $SlskdVersion SHA256: $hash"
+if ($hash -ne "FFE186ECBEDCE15BF19B6A690C6213C669F34ACC793EF53AA92390A5CD9C48F0") { throw "El zip de slskd no es el esperado" }
+$Slskd = Join-Path $Tools "slskd"
+Expand-Archive $zip -DestinationPath $Slskd -Force
+Set-Content -Path (Join-Path $Slskd "CODIGO-FUENTE.txt") -Encoding utf8 -Value "slskd $SlskdVersion, sin modificar. Licencia AGPL-3.0 (ver LICENSE). Codigo: https://github.com/slskd/slskd/tree/$SlskdVersion"
+if (-not (Test-Path (Join-Path $Slskd "LICENSE"))) { throw "Falta la licencia de slskd" }
+& $py (Join-Path $Root "herramientas\probar_slskd.py")
+if ($LASTEXITCODE -ne 0) { throw "slskd no arranca desde la app" }
+
 # 6. Comprobación: la app importa sin errores (sin PyTorch todavía)
 Push-Location $Dist
 & $py -c "import importlib.util as u, karaoke_app.app, karaoke_app.separation, karaoke_app.engine_setup, karaoke_app.alignment, karaoke_app.lyrics_search, karaoke_app.transform, karaoke_app.video, karaoke_app.party, karaoke_app.tunnel, karaoke_app.bgm, karaoke_app.ui.party_panel, karaoke_app.profiles, karaoke_app.ui.profiles_dialog, karaoke_app.ui.lyrics_style_dialog, segno, transformers, pedalboard, av, sentry_sdk, karaoke_app.error_reports; assert __import__('pathlib').Path(karaoke_app.party.PAGE_FILE).exists(); assert karaoke_app.tunnel.bundled_path().is_file(); assert u.find_spec('julius') and u.find_spec('demucs.apply'); print('Importaciones OK')"
