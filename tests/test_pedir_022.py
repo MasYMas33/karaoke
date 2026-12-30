@@ -145,6 +145,39 @@ def test_downloader_needs_account_and_rejects_fakes(fast, tmp_path):
     d.shutdown()
 
 
+def test_share_only_a_safe_folder(tmp_path, monkeypatch):
+    from karaoke_app import config
+
+    lib_dir, ok = tmp_path / "biblioteca", tmp_path / "para compartir"
+    for d in (lib_dir / "canciones", ok, tmp_path / "a;b"):
+        d.mkdir(parents=True)
+    monkeypatch.setattr(config, "LIBRARY_DIR", lib_dir)
+    assert sk.share_problem(str(ok)) == ""
+    for bad in (tmp_path.anchor, Path.home(), lib_dir, lib_dir / "canciones", tmp_path, tmp_path / "a;b", ok / "Vol.2",
+                ok / "no"):
+        assert sk.share_problem(str(bad)), bad
+
+
+def test_share_reaches_slskd(tmp_path, monkeypatch):
+    seen = {}
+
+    def popen(_cmd, env, **_kw):
+        seen.clear()
+        seen.update(env)
+        raise OSError("hasta aquí")
+
+    monkeypatch.setattr(sk, "WORK_DIR", tmp_path / "sk")
+    monkeypatch.setattr(sk.subprocess, "Popen", popen)
+    (tmp_path / "libre").mkdir()
+    eng = sk.Slskd("slskd")
+    for share in ("", str(tmp_path / "no existe"), str(tmp_path / "libre")):
+        eng.share = share
+        with pytest.raises(sk.SoulseekError):
+            eng.start(("u", "c"))
+        assert ("SLSKD_SHARED_DIR" in seen) == share.endswith("libre")
+    assert seen["SLSKD_SHARED_DIR"].endswith("libre") and str(tmp_path) in seen["SLSKD_SHARED_DIR"]
+
+
 # ---- página del móvil ----
 def test_api_ask_limits_and_privacy():
     state = party.PartyState()

@@ -49,9 +49,28 @@ IDLE_STOP = 300         # s sin trabajo antes de cerrar slskd
 MAX_TRIES = 5           # archivos que se prueban por canción
 MIN_SECS, MAX_SECS = 60, 900
 MAX_BYTES = 150_000_000
+# Lo que no se comparte: todo lo que acabe en .algo que no sea música.
+# shortcut: slskd lo mira también en las carpetas («Vol.2» se queda fuera) y no ve archivos sin extensión,
+# cambiarlo si slskd separa algún día los filtros de archivos y carpetas.
+SHARE_FILTER = r"\.(?!(mp3|flac)$)[^.\\/ ]+$"
 # Versiones que casi nunca son la que se quiere cantar (salvo que se pidan con esa palabra)
 OTHER_VERSIONS = {"live", "directo", "vivo", "karaoke", "instrumental", "remix", "cover", "tribute", "acoustic",
                   "acustico", "acustica", "demo", "mix", "nightcore", "acapella", "backing", "midi", "8d"}
+
+
+def share_problem(folder: str) -> str:
+    """Por qué no se puede compartir esa carpeta ("" si se puede): nunca la biblioteca ni nada que la contenga."""
+    p = Path(folder).resolve()
+    if ";" in str(p):  # slskd separa las carpetas con ;
+        return "La ruta de la carpeta no puede llevar punto y coma."
+    if re.search(SHARE_FILTER, str(p)):
+        return "El nombre de la carpeta no puede acabar en un punto y letras o números, como «Vol.2»."
+    if p == Path(p.anchor) or Path.home().resolve().is_relative_to(p):
+        return "Elige una carpeta más concreta: esa contiene todos tus archivos."
+    for private in (config.LIBRARY_DIR.resolve(), config.DATA_DIR.resolve()):
+        if p.is_relative_to(private) or private.is_relative_to(p):
+            return "Esa carpeta incluye la biblioteca o los datos de la app. Elige otra solo para compartir."
+    return "" if p.is_dir() else "No se encuentra la carpeta."
 
 
 class SoulseekError(Exception):
@@ -219,6 +238,7 @@ class Slskd:
     def __init__(self, exe: str | None = None, extra_env: dict | None = None):
         self.exe = exe
         self.extra_env = extra_env or {}  # pruebas: otro servidor
+        self.share = ""                   # única carpeta que se comparte ("" = ninguna)
         self.proc: subprocess.Popen | None = None
         self._job = None
         self._key = ""
@@ -266,7 +286,12 @@ class Slskd:
             # Solo este equipo: sin abrir puertos ni el aviso del firewall en mitad de la fiesta
             "SLSKD_SLSK_LISTEN_IP_ADDRESS": "127.0.0.1", "SLSKD_SLSK_LISTEN_PORT": str(_free_port()),
             "SLSKD_SLSK_DESCRIPTION": "Karaoke",
+            # Con límites, para no dejar sin internet a la fiesta
+            "SLSKD_UPLOAD_SLOTS": "2", "SLSKD_UPLOAD_SPEED_LIMIT": "500",
             "SLSKD_SLSK_USERNAME": account[0], "SLSKD_SLSK_PASSWORD": account[1], **self.extra_env})
+        if self.share and not share_problem(self.share):
+            env["SLSKD_SHARED_DIR"] = f"[Musica]{Path(self.share).resolve()}"  # con otro nombre: la ruta lleva el tuyo
+            env["SLSKD_SHARE_FILTER"] = SHARE_FILTER
         try:
             self.proc = subprocess.Popen(
                 [exe], cwd=str(Path(exe).parent), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -389,7 +414,7 @@ class Downloader:
                 uid, artist, title = self._orders.get(timeout=1)
             except queue.Empty:
                 idle += 1
-                if idle >= IDLE_STOP and self.engine.running:
+                if idle >= IDLE_STOP and self.engine.running and not self.engine.share:
                     self.engine.stop()
                 continue
             idle = 0.0
