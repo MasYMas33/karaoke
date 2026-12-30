@@ -70,10 +70,10 @@ def fmt_size(n: int) -> str:
 # 0.20.5: modelos propios (no están en Hugging Face): un .zip en una versión de GitHub, con su
 # tamaño y huella SHA-256 para no dar por bueno un archivo cortado o cambiado.
 GITHUB_MODELS = {
-    "MasYMas33/karaoke-aligner-en": {
-        "url": "https://github.com/MasYMas33/karaoke/releases/download/modelos-1/alineador-en-exp4b.zip",
-        "size": 174931297,
-        "sha256": "0727a1986de7729144d9e6277148a219b671a6ea1fbfd65c931cda94288ceed3",
+    "MasYMas33/karaoke-aligner-en-2": {
+        "url": "https://github.com/MasYMas33/karaoke/releases/download/modelos-1/alineador-en-mediano.zip",
+        "size": 584359555,
+        "sha256": "a77c3b2d966f1da952cf98e8973444695b0eac127dae50949c7fd188ca90f736",
     },
     "MasYMas33/karaoke-aligner-es": {
         "url": "https://github.com/MasYMas33/karaoke/releases/download/modelos-1/alineador-es-es1.zip",

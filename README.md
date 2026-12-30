@@ -255,7 +255,7 @@ No hace falta instalar Python ni nada más: el instalador lo trae todo.
 2. Ábrelo. Se instala solo para tu usuario, sin pedir permisos de administrador, y crea el acceso directo **Karaoke IA**.
 3. La primera vez que abras la app te ofrece **descargar el motor de IA** (PyTorch con CUDA, unos 3 GB) con barra de progreso. Se guarda dentro de la carpeta de la app. Si dices “Más tarde”, puedes hacerlo luego en **Ajustes…**.
 4. La primera separación descarga además los modelos (RoFormer Karaoke 1,7 GB y Demucs unos 320 MB).
-5. La primera vez que se sincroniza una letra se descarga el modelo de voz de ese idioma (español 1,3 GB, inglés 360 MB) y, solo si hay que transcribir, Whisper (1,6 GB). Se guardan junto a los demás modelos y se conservan al actualizar.
+5. La primera vez que se sincroniza una letra se descarga el modelo de voz de ese idioma (español 630 MB, inglés 580 MB) y, solo si hay que transcribir, Whisper (1,6 GB). Se guardan junto a los demás modelos y se conservan al actualizar.
 
 Solo necesitas el driver de NVIDIA actualizado.
 
