@@ -84,8 +84,10 @@ MMS_FIRST: set[str] = set()
 # en los 15 de examen, 93,0 % de palabras a menos de 0,3 s del inicio (el modelo base: 89,4 %).
 # 0.20.7: español, xlsr-53-spanish afinado igual (voz separada, trozos de 8 s); en 14 de examen,
 # 77,1 % a menos de 0,3 s (base: 69,4 %); en 37 de examen ampliado, 86,7 % (base: 82,4 %).
+# 0.22.2: inglés, wav2vec2-large-960h-lv60-self afinado igual; en 50 de examen, 96,7 % a menos de
+# 0,3 s (el anterior: 94,8 %). Nombre nuevo para que se baje aunque ya esté el anterior.
 FINETUNED_MODELS = {
-    "en": "MasYMas33/karaoke-aligner-en",
+    "en": "MasYMas33/karaoke-aligner-en-2",
     "es": "MasYMas33/karaoke-aligner-es",
 }
 WHISPER_MODELS = {
