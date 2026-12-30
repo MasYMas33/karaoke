@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -51,10 +52,16 @@ class Requests:
         self.host = host
         self.list = RequestList()
         self.downloader = downloader or soulseek.Downloader()
+        self.apply_share()
         self.box: RequestsBox | None = None
         self._ticks = 0
         self._idle: dict[str, int] = {}  # petición -> veces seguidas sin trabajo en la cola
         self._used_breaks = False
+
+    def apply_share(self) -> None:
+        """Comparte la carpeta elegida mientras se puedan pedir canciones."""
+        s = self.host.settings
+        self.downloader.engine.share = s.soulseek_share if s.party_asks else ""
 
     # -- órdenes del dueño --
     def order(self, uids: list[str]) -> None:
@@ -373,9 +380,33 @@ class AccountBox(QWidget):
         row.addWidget(self.btn_forget)
         row.addWidget(self.state, 1)
         v.addLayout(row)
+        share = QHBoxLayout()
+        self.share = QLabel("")
+        self.share.setWordWrap(True)
+        self.btn_share = QPushButton("Elegir carpeta…")
+        self.btn_share.setAccessibleName("Elegir la carpeta que se comparte en Soulseek")
+        self.btn_share.clicked.connect(self._pick_share)
+        self.btn_unshare = QPushButton("No compartir")
+        self.btn_unshare.clicked.connect(lambda: self._set_share(""))
+        share.addWidget(self.share, 1)
+        share.addWidget(self.btn_share)
+        share.addWidget(self.btn_unshare)
+        v.addLayout(share)
+        note = QLabel("Cualquiera en Soulseek podrá ver y descargar los MP3 y FLAC de esa carpeta y sus subcarpetas: "
+                      "pon solo música que puedas distribuir. Se comparte desde la primera descarga hasta que cierres "
+                      "la app. Hay usuarios que no dejan descargar a quien no comparte, pero compartir no evita que "
+                      "Soulseek cierre la cuenta.")
+        note.setWordWrap(True)
+        note.setObjectName("muted")
+        v.addWidget(note)
         self.refresh()
 
     def refresh(self) -> None:
+        folder = self.host.settings.soulseek_share
+        problem = soulseek.share_problem(folder) if folder else ""
+        self.share.setText(f"Carpeta compartida: {folder}" + (f"\nNo se comparte: {problem}" if problem else "")
+                           if folder else "Carpeta compartida: ninguna")
+        self.btn_unshare.setEnabled(bool(folder))
         account = soulseek.load_account()
         self.user.setText(account[0] if account else "")
         self.password.clear()
@@ -390,8 +421,26 @@ class AccountBox(QWidget):
     def _toggle(self, on: bool) -> None:
         self.host.settings.party_asks = bool(on)
         self.host.settings.save()
+        self.host.requests.apply_share()
         self.host.requests.changed()
         self.host.turns_page.refresh()
+
+    def _pick_share(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Carpeta para compartir en Soulseek",
+                                                  self.host.settings.soulseek_share)
+        if folder:
+            problem = soulseek.share_problem(folder)
+            if problem:
+                self.share.setText(problem)
+            else:
+                self._set_share(folder)
+
+    def _set_share(self, folder: str) -> None:
+        self.host.settings.soulseek_share = folder
+        self.host.settings.save()
+        self.host.requests.apply_share()
+        self.host.requests.downloader.engine.stop()  # la próxima descarga arranca ya con la carpeta nueva
+        self.refresh()
 
     def _save(self) -> None:
         try:
