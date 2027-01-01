@@ -79,7 +79,7 @@ class TurnsPanel(QWidget):
         self.btn_profiles.setToolTip("Perfiles de cantante: avatar, tono preferido, historial y récords")
         self.btn_profiles.clicked.connect(self.profiles_requested)
         layout.addWidget(self.btn_profiles)
-        hint = QLabel("Arrastra los turnos para cambiar el orden.")
+        self.hint = hint = QLabel("Arrastra los turnos para cambiar el orden.")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -125,6 +125,14 @@ class TurnsPanel(QWidget):
         self.btn_start.setEnabled(has)
         self.btn_clear.setEnabled(has)
         self.btn_remove.setEnabled(self.list.currentRow() >= 0)
+        # sin turnos solo hay una cosa que hacer: añadir una canción
+        for w in (self.btn_start, self.btn_remove, self.btn_clear, self.hint):
+            w.setVisible(has)
+        name = "" if has else "primary"
+        if self.btn_add.objectName() != name:
+            self.btn_add.setObjectName(name)
+            self.btn_add.style().unpolish(self.btn_add)
+            self.btn_add.style().polish(self.btn_add)
 
     def _rows_moved(self, *_args) -> None:
         order = [self.list.item(r).data(Qt.UserRole) for r in range(self.list.count())]

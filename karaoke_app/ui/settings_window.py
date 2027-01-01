@@ -33,21 +33,21 @@ from ..player import SAME_DEVICE, host_apis, input_devices, output_devices
 
 # (clave, título en la lista, descripción bajo el título). Los grupos son cabeceras de la lista.
 SECTIONS = [
-    ("grupo", "SONIDO", ""),
+    ("grupo", "Sonido", ""),
     ("audio", "Audio y tarjeta", "Sistema de audio (ASIO, WASAPI…), altavoces, cascos, búfer y frecuencia."),
     ("micro", "Micrófono", "Entradas, cuántos micros, ganancia, volumen y pruebas de la tarjeta."),
     ("efectos", "Efectos de voz", "Reverb, eco, compresor, auto-tune… y presets propios."),
     ("puntuacion", "Tono y puntuación", "Guía de tono en la pantalla y cómo se puntúa."),
-    ("grupo", "OPCIONES DE LA FIESTA", ""),
+    ("grupo", "Opciones de la fiesta", ""),
     ("fiesta", "Modo fiesta (móviles)", "Tus amigos ponen canciones en la cola desde su móvil."),
     ("bgm", "Música entre turnos", "Música de fondo mientras no canta nadie."),
     ("cantantes", "Cantantes", "Perfiles: foto, tono preferido y récords de cada uno."),
-    ("grupo", "PANTALLA", ""),
+    ("grupo", "Pantalla", ""),
     ("pantalla", "Pantalla de karaoke", "Fondo, vídeos y aspecto de la letra en la tele."),
-    ("grupo", "ANÁLISIS CON IA", ""),
+    ("grupo", "Análisis con IA", ""),
     ("separacion", "Separación de pistas", "Modelos de IA para separar la voz y los instrumentos."),
     ("letra", "Letra", "Búsqueda en internet, transcripción y sincronización palabra a palabra."),
-    ("grupo", "APLICACIÓN", ""),
+    ("grupo", "Aplicación", ""),
     ("biblioteca", "Carpetas de música", "Carpetas de música que la app vigila."),
     ("acerca", "Actualizaciones y errores", "Versión instalada, nuevas versiones e informes de errores."),
 ]

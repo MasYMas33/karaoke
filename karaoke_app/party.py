@@ -186,7 +186,7 @@ class PartyState:
             self.turns = self.turns + [{"uid": "", "cantante": singer, "cancion": song.title, "guest": guest}]
             position = len(self.turns)
         self._requests.put(Request("add", guest, singer, song.id))
-        return True, f"¡Apuntado! {singer} canta «{song.title}». Vas el {position}.º en la cola."
+        return True, f"Apuntado: {singer} canta «{song.title}». Vas el {position}.º en la cola."
 
     def request_remove(self, guest: str, uid: str) -> tuple[bool, str]:
         with self._lock:

@@ -787,7 +787,7 @@ class LyricsPanel(QWidget):
         self.player = None
         self.load_player = None
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 6, 0, 0)
+        layout.setContentsMargins(0, 16, 0, 0)
 
         self.info = QLabel("")
         self.info.setWordWrap(True)
@@ -824,7 +824,8 @@ class LyricsPanel(QWidget):
         layout.addLayout(row2)
 
         self.preview = LyricsPreview()
-        layout.addWidget(self.preview, 1)
+        layout.addWidget(self.preview, 1000)
+        layout.addStretch(1)  # sin letra no hay recuadro: lo demás se queda arriba
 
     def set_song(self, song: lib.Song | None, busy: bool = False) -> None:
         changed = song is None or self.song is None or song.id != self.song.id \
@@ -833,6 +834,7 @@ class LyricsPanel(QWidget):
         if changed:
             self.lyrics = song.load_lyrics() if song else None
             self.preview.set_lyrics(self.lyrics)
+        self.preview.setVisible(bool(self.lyrics and self.lyrics.lines))
         self.lang.blockSignals(True)
         self.lang.setCurrentIndex(max(0, self.lang.findData(song.language if song else "")))
         self.lang.blockSignals(False)
@@ -893,6 +895,7 @@ class LyricsPanel(QWidget):
         self.song = self.library.get(self.song.id)
         self.lyrics = self.song.load_lyrics()
         self.preview.set_lyrics(self.lyrics)
+        self.preview.setVisible(bool(self.lyrics and self.lyrics.lines))
         self.lyrics_changed.emit()
 
     def _language_changed(self) -> None:

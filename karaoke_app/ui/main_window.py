@@ -517,6 +517,7 @@ class MainWindow(QMainWindow):
         self.btn_side_turn = button("Añadir a turnos…", self.act_turn.trigger, self.act_turn.toolTip())
         self.btn_side_open = button("Mezcla, tono y vídeo…", lambda: self._open_song(),
                                     "Abre la página completa de la canción (Intro)")
+        self.btn_side_open.setObjectName("flat")
         self.btn_side_delete = button("Borrar…", self.act_delete.trigger)
         self.btn_side_delete.setObjectName("flat")
         b.addWidget(self.btn_side_prep)
@@ -552,24 +553,24 @@ class MainWindow(QMainWindow):
             frac, msg = self.progress_by_song.get(song.id, (0.0, "Empezando…"))
             return f"Separando las pistas: {msg}", frac
         if song.status == lib.QUEUED:
-            return f"{self._status_text(song)} para separar las pistas.", None
+            return f"{self._status_text(song)} para separar las pistas", None
         if song.lyrics_status == lib.LYR_WORKING:
             frac, msg = self.lyrics_progress.get(song.id, (0.0, "Sincronizando…"))
             return f"Letra: {msg}", frac
         if song.lyrics_status == lib.LYR_QUEUED:
-            return "En cola para sincronizar la letra.", None
+            return "En cola para sincronizar la letra", None
         if song.status == lib.ERROR:
             return f"No se pudieron separar las pistas: {song.error}", None
         if song.lyrics_status == lib.LYR_ERROR:
             return f"Error con la letra: {song.lyrics_error}", None
         if self._is_analyzed(song):
-            return "Lista para cantar.", None
+            return "Lista para cantar", None
         parts = []
         if not song.has_stems():
             parts.append("separar las pistas")
         if song.lyrics_status != lib.LYR_SYNCED:
             parts.append("sincronizar la letra" if song.lyrics_status == lib.LYR_TEXT else "la letra")
-        return "Falta: " + " y ".join(parts) + ".", None
+        return "Falta: " + " y ".join(parts), None
 
     def _update_side_panel(self) -> None:
         if not hasattr(self, "side_body"):
@@ -619,7 +620,7 @@ class MainWindow(QMainWindow):
     def _build_song_page(self) -> QWidget:
         page = QWidget()
         v = QVBoxLayout(page)
-        v.setContentsMargins(28, 14, 28, 12)
+        v.setContentsMargins(24, 16, 24, 12)
         v.setSpacing(8)
         back = QPushButton("← Biblioteca")
         back.setObjectName("linkButton")
@@ -755,7 +756,6 @@ class MainWindow(QMainWindow):
         self.voice_slider.valueChanged.connect(lambda val: self.strips["vocals"].slider.setValue(val))
         self.strips["vocals"].slider.valueChanged.connect(self._sync_voice_slider)
         self.btn_karaoke = QPushButton("Pantalla karaoke")
-        self.btn_karaoke.setObjectName("primary")
         self.btn_karaoke.setToolTip("Letra en grande en otra ventana, para la tele o un segundo monitor (Ctrl+K)")
         self.btn_karaoke.clicked.connect(self.open_karaoke)
         # Micro: el botón lo enciende o apaga; la flecha abre el menú rápido (volumen y efecto)
@@ -1459,7 +1459,7 @@ class MainWindow(QMainWindow):
         else:
             self.job_bar.hide()
             texts = {
-                lib.QUEUED: "En cola para separar.",
+                lib.QUEUED: "En cola para separar",
                 lib.SEPARATED: f"Pistas separadas con {song.model or 'Demucs'}.",
                 lib.IMPORTED: "Sin separar todavía. Puedes escuchar el original.",
                 lib.ERROR: f"Error al separar: {song.error}",
