@@ -38,7 +38,7 @@ def test_two_parts_and_side_panel(libdir):
     app.processEvents()
     assert w.pages.currentIndex() == w.PAGE_LIBRARY and w.table.isVisible()
     assert w.side_title.text().endswith("Nueva")
-    assert w.side_status.text() == "Falta: separar las pistas y la letra."
+    assert w.side_status.text() == "Falta: separar las pistas y la letra"
     assert w.btn_side_prep.isVisible() and w.btn_side_prep.objectName() == "primary"
     assert w.btn_side_sing.text() == "Cantar sin preparar" and w.btn_side_sing.objectName() != "primary"
     assert w.side_lyrics.btn_edit.isVisible() and not w.side_lyrics.btn_sync.isVisible()
@@ -51,7 +51,7 @@ def test_two_parts_and_side_panel(libdir):
     # La lista: «Cantar ahora» como botón principal
     assert w.select_song(ids[0]) and w.library_view == "ready"
     app.processEvents()
-    assert w.side_status.text() == "Lista para cantar."
+    assert w.side_status.text() == "Lista para cantar"
     assert w.btn_side_sing.text() == "Cantar ahora" and w.btn_side_sing.objectName() == "primary"
     assert not w.btn_side_prep.isVisible()
     w.close()

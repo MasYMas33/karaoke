@@ -118,7 +118,7 @@ class TurnsPage(QWidget):
         super().__init__(parent)
         self.host = host
         h = QHBoxLayout(self)
-        h.setContentsMargins(28, 22, 28, 16)
+        h.setContentsMargins(24, 24, 24, 16)
         h.setSpacing(24)
 
         left = QVBoxLayout()
@@ -144,7 +144,7 @@ class TurnsPage(QWidget):
         h.addLayout(left, 1)
 
         side = QVBoxLayout()
-        side.setSpacing(14)
+        side.setSpacing(16)
         # Móviles: el QR pequeño y el interruptor
         from .party_panel import QrWidget
 

@@ -339,7 +339,7 @@ class KaraokeCanvas(QWidget):
         if time.monotonic() < self.volume_until:
             self._paint_volumes(p, w, h)
         elif self.osd and time.monotonic() < self.osd_until:
-            self._pill(p, QPointF(w / 2, h * 0.12), self.osd, _font(h * 0.032), QColor(200, 70, 160, 220), TEXT)
+            self._pill(p, QPointF(w / 2, h * 0.12), self.osd, _font(h * 0.032), QColor(0, 0, 0, 170), TEXT)
         if self.show_hints:
             self._text(p, QRectF(12, h - h * 0.06, w - 24, h * 0.05), HINTS, _font(max(11, h * 0.019), False),
                        QColor(255, 255, 255, 140), shadow=False)
@@ -631,7 +631,7 @@ class KaraokeCanvas(QWidget):
             f = _font(h * 0.026)
             tw = QFontMetricsF(f).horizontalAdvance(f"Canta: {self.singer}")
             rect = self._pill(p, QPointF(w - pad - tw / 2 - h * 0.02, h * 0.03 + fm.height() * 1.55),
-                              f"Canta: {self.singer}", f, QColor(200, 70, 160, 200), TEXT)
+                              f"Canta: {self.singer}", f, QColor(0, 0, 0, 150), TEXT)
             self._avatar(p, QPointF(rect.left() - rect.height() * 0.65, rect.center().y()),
                          rect.height() * 0.55, self.singer)
 
